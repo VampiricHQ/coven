@@ -1,11 +1,12 @@
 namespace coven
 
-priv fn network_schema() -> sql.Migration {
+priv fn network_schema(postgres: bool = false) -> sql.Migration {
+    let number = if postgres { "BIGINT" } else { "INTEGER" }
     sql.Migration {
         version: 2, name: "network",
         up: "CREATE TABLE friendships (
-                world INTEGER NOT NULL, low INTEGER NOT NULL, high INTEGER NOT NULL,
-                requester INTEGER NOT NULL, accepted INTEGER NOT NULL DEFAULT 0,
+                world $number NOT NULL, low $number NOT NULL, high $number NOT NULL,
+                requester $number NOT NULL, accepted $number NOT NULL DEFAULT 0,
                 PRIMARY KEY(world, low, high), CHECK(low < high),
                 CHECK(requester = low OR requester = high),
                 FOREIGN KEY(world,low) REFERENCES members(world,id),
@@ -13,7 +14,7 @@ priv fn network_schema() -> sql.Migration {
              );
              CREATE INDEX by_high ON friendships(world,high,low);
              CREATE TABLE posts (
-                world INTEGER NOT NULL, id INTEGER NOT NULL, author INTEGER NOT NULL,
+                world $number NOT NULL, id $number NOT NULL, author $number NOT NULL,
                 body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 500),
                 PRIMARY KEY(world,id),
                 FOREIGN KEY(world,author) REFERENCES members(world,id)

@@ -17,11 +17,11 @@ test "Hemocortex enforces the same visibility rule and transaction rollback" {
     }
 }
 
-priv fn check_visibility() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
-    assert !schema_ready()?
-    assert sql.migrate(migrations())? == 2
-    assert sql.migrate(migrations())? == 0
-    assert schema_ready()?
+priv fn check_visibility(postgres: bool = false) needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert !schema_ready(postgres)?
+    assert sql.migrate(migrations(postgres))? == 2
+    assert sql.migrate(migrations(postgres))? == 0
+    assert schema_ready(postgres)?
     assert (try seed_sandbox(1)) is .Ok(_)
     let mira = Viewer { world: 1, member: 11 }
     let sol = Viewer { world: 1, member: 22 }

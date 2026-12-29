@@ -84,7 +84,10 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     if sql"SELECT COUNT(*) FROM visitors WHERE deadline <= $now".scalar<i64>()? != 0 {
         sql.tx_write(|mut tx: sql.Tx| -> () {
-            provide { sql.InTx(tx.id()) } { expire_visits(now)? }
+            provide { sql.InTx(tx.id()) } {
+                reserve_writer(config.postgres)?
+                expire_visits(now)?
+            }
         })?
     }
     if req.method() == .Post {
@@ -93,6 +96,7 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
         let token = session.form_token ?? return http.Response.status(403)
         return sql.tx_write(|mut tx: sql.Tx| -> http.Response {
             provide { sql.InTx(tx.id()) } {
+                reserve_writer(config.postgres)?
                 let visit = load_visit(current, now)? ?? return http.Response.status(403)
                 if visit.token != token { return http.Response.status(403) }
                 submit(req, action, visit)?
@@ -102,7 +106,10 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
     let current = handle ?? ""
     if load_visit(current, now)? is .None {
         let visit = sql.tx_write(|mut tx: sql.Tx| -> Visitor {
-            provide { sql.InTx(tx.id()) } { start_visit(now)? }
+            provide { sql.InTx(tx.id()) } {
+                reserve_writer(config.postgres)?
+                start_visit(now)?
+            }
         })?
         let cookie = vamp_web.session_cookie(visit.handle, .{ secure: false, absolute_ms: 7_200_000 })
             ?? fail sql.Error.Internal

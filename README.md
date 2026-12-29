@@ -2,7 +2,7 @@
 
 A small vampire social network built with [Vampiric Web](https://github.com/maplepreneur/vampiric-web) and Blood 0.0.24. Switch between three fictional friends, write a note, then see who can read it as friendships change. The feed, count and individual pages use the same database rule.
 
-SQLite is the default. The native app also supports [Hemocortex](https://github.com/maplepreneur/hemocortex) in embedded and standalone modes through the same Blood `sql.Db` queries. Both modes are experimental.
+SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The native app also supports [Hemocortex](https://github.com/maplepreneur/hemocortex) in embedded and standalone modes through the same Blood `sql.Db` queries. Both modes are experimental.
 
 ## Run locally
 

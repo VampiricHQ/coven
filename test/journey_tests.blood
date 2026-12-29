@@ -51,8 +51,8 @@ test "Hemocortex isolates each visitor and enforces circle membership" {
     }
 }
 
-priv fn check_private_circle() needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
-    let _ = sql.migrate(migrations())?
+priv fn check_private_circle(postgres: bool = false) needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations(postgres))?
     let a = visit_home()
     let b = visit_home()
     assert !a.token.is_empty() && !a.cookie.is_empty() && a.cookie != b.cookie
@@ -93,8 +93,8 @@ test "Hemocortex allows two visitors to share a playground and keep their sandbo
     }
 }
 
-priv fn check_playground() needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
-    let _ = sql.migrate(migrations())?
+priv fn check_playground(postgres: bool = false) needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations(postgres))?
     let a = visit_home()
     let b = visit_home()
     let _ = browser_post(mut a, "/posts", "body=private+test")
@@ -131,8 +131,8 @@ test "Hemocortex expires sessions and cleanup preserves later sessions" {
     }
 }
 
-priv fn check_expiration() needs { sql.Db, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
-    let _ = sql.migrate(migrations())?
+priv fn check_expiration(postgres: bool = false) needs { sql.Db, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations(postgres))?
     let a = start_visit(1)?
     let b = start_visit(10)?
     assert switch_context(a, "join", 0)?
