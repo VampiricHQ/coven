@@ -1,0 +1,56 @@
+namespace coven
+
+priv fn server_path(mut child: std.sys.IoChild) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.io(.TimedOut, "server readiness") }
+        let n = child.read_stdout_within(mut data, deadline - now)?
+        if n == 0 || data.len() > 512 { fail std.sys.io(.Invalid, "server readiness") }
+        if data.byte(data.len() - 1) == 10 { break }
+    }
+    let line = data.to_str() ?? fail std.sys.io(.Invalid, "server greeting")
+    let parts = std.text.split(line.trim(), " ")
+    if parts.len() != 4 || parts[0] != "READY" || parts[2] != vamp_hemocortex.version() || parts[3] != "${child.pid()}" {
+        fail std.sys.io(.Invalid, "server identity")
+    }
+    let url = "hc://${parts[1]}"
+    if !((try vamp_hemocortex.target(url)) is .Ok(.Server(_))) { fail std.sys.io(.Invalid, "server URL") }
+    url
+}
+
+test "a standalone Hemocortex process serves the same Coven journeys" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let binary = dir.join("demo_db")?
+        let build = std.sys.command("blood")
+        build.args = ["build", "demo_db.main", "--frozen", "--slot", "coven-standalone", "-o", binary.clone()]
+        build.timeout_ns = 180_000_000_000
+        let result = std.sys.Process.run_status(build)?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        for scenario in ["private", "playground", "expiration", "visibility"] {
+            let child_cmd = std.sys.command(binary)
+            child_cmd.args = [dir.join("$scenario.hcx")?, "0"]
+            let child = std.sys.spawn_io(child_cmd, std.sys.SpawnOptions.piped())?
+            defer child.abort()
+            let url = server_path(mut child)?
+            assert database_action(.Status, url)?.migrations[0].state == "pending"
+            assert database_action(.Create, url)?.exists
+            if scenario != "visibility" { assert database_action(.Prepare, url)?.applied == migrations().len() }
+            provide { vamp_hemocortex.Open(url), Application(.{}, app_routes(false)) } {
+                match scenario {
+                    "private" => check_private_circle()?,
+                    "playground" => check_playground()?,
+                    "expiration" => check_expiration()?,
+                    _ => check_visibility()?,
+                }
+            }
+            assert database_action(.Migrate, url)?.applied == 0
+            assert database_action(.Seed, url)?.error.is_empty()
+            assert database_action(.Status, url)?.migrations[0].state == "applied"
+        }
+    }
+}

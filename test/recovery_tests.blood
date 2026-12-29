@@ -1,0 +1,29 @@
+namespace coven
+
+test "Hemocortex replays a visitor's session, friendship and later revocation" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("coven.hcx")?
+        let sol = Browser { cookie: "", token: "" }
+        provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+            assert http.call(.Get, "/ready").status == 503
+            assert sql.migrate(migrations())? == 2
+            sol = visit_home()
+            let _ = browser_post(mut sol, "/session", "action=character&who=22")
+            assert http.call(.Get, "/posts/42", sol.cookie).status == 404
+            let _ = browser_post(mut sol, "/friends/11", "action=accept")
+        }
+        provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+            assert http.call(.Get, "/ready").status == 200
+            assert sql.migrate(migrations())? == 0
+            let post = http.call(.Get, "/posts/42", sol.cookie)
+            assert post.status == 200 && html_body(post).contains("Meet at moonrise")
+            let _ = browser_post(mut sol, "/friends/11", "action=remove")
+        }
+        provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+            assert http.call(.Get, "/posts/42", sol.cookie).status == 404
+            assert !html_body(http.call(.Get, "/", sol.cookie)).contains("Meet at moonrise")
+        }
+    }
+}

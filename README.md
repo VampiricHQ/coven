@@ -2,7 +2,7 @@
 
 A small vampire social network built with [Vampiric Web](https://github.com/maplepreneur/vampiric-web) and Blood 0.0.24. Switch between three fictional friends, write a note, then see who can read it as friendships change. The feed, count and individual pages use the same database rule.
 
-Coven currently runs on Blood’s SQLite provider. It is a reference application for the [Hemocortex](https://github.com/maplepreneur/hemocortex) database project. Hemocortex support and comparative performance measurements are still planned.
+SQLite is the default. The native app also supports [Hemocortex](https://github.com/maplepreneur/hemocortex) in embedded and standalone modes through the same Blood `sql.Db` queries. Both modes are experimental.
 
 ## Run locally
 
@@ -24,6 +24,31 @@ tmp/bin/coven db prepare --database tmp/demo.sqlite3
 tmp/bin/coven server --database tmp/demo.sqlite3 --port 3000 --workers 2
 ```
 
+## Try Hemocortex
+
+Build the native app as above. Stop the previous HTTP server before reusing its port. To embed the engine, use a new `.hcx` file. All HTTP workers share one journal owner.
+
+```sh
+tmp/bin/coven db prepare --database tmp/embedded.hcx
+tmp/bin/coven server --database tmp/embedded.hcx --port 3000 --workers 2
+```
+
+For standalone mode, build the pinned server in this checkout. Run it in its own terminal with a separate file.
+
+```sh
+blood build demo_db.main --release -o tmp/hc_server
+tmp/hc_server tmp/coven.hcx 22122
+```
+
+After the server prints `READY`, run these commands from Coven. Each worker opens its own connection.
+
+```sh
+tmp/bin/coven db prepare --database hc://127.0.0.1:22122
+tmp/bin/coven server --database hc://127.0.0.1:22122 --port 3000 --workers 2
+```
+
+Keep the database server on trusted loopback. It has no authentication. The server owns its file, so the app takes only the host and port. Use the same `--database` argument for `db create`, `db status`, `db migrate` and `db seed`. Jobs and task runners still require SQLite.
+
 ## Try the visibility rule
 
 1. Start as Mira. Her note “Meet at moonrise” is visible to Ren, who is already a friend.
@@ -44,6 +69,12 @@ blood test test/posts_tests.blood test/journey_tests.blood
 ```
 
 The [model tests](test/posts_tests.blood) cover pending requests, rollback and access revocation. The [HTTP journeys](test/journey_tests.blood) use independent cookie jars and real form tokens. They check direct URLs, escaped text, private resets, guest interactions, rejected stale forms and expiration.
+
+These checks run against SQLite and embedded Hemocortex. The [recovery test](test/recovery_tests.blood) reopens a journal twice to verify that acceptance and revocation survive a restart. The [standalone journeys](test/standalone_tests.blood) build a fresh server and launch it on ephemeral loopback ports with disposable databases.
+
+```sh
+blood test -k standalone
+```
 
 ## Where to look
 

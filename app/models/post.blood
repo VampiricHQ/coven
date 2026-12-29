@@ -6,13 +6,15 @@ priv struct Post { id: i64, author: i64, name: str, body: str }
 /// Direct URLs, list queries and the total must share the same access predicate.
 priv fn visible_posts_scope(viewer: Viewer, id: Option<i64>) -> sql.Query {
     let actor = viewer.member
-    sql.where_all([
+    let visible = sql.where_all([
         sql"p.world = ${viewer.world}",
-        sql"(p.author=$actor
-            OR p.author IN (SELECT low FROM friendships WHERE world=${viewer.world} AND high=$actor AND accepted=1)
-            OR p.author IN (SELECT high FROM friendships WHERE world=${viewer.world} AND low=$actor AND accepted=1))",
+        sql"(p.author=$actor OR f.accepted=1)",
         sql.opt(id, |key| sql"p.id=$key"),
     ])
+    // The ordered pair is unique, so a post can join at most one friendship.
+    sql"LEFT JOIN friendships f ON f.world=p.world
+        AND ((f.low=$actor AND f.high=p.author) OR (f.high=$actor AND f.low=p.author))
+        $visible"
 }
 
 priv fn visible_posts(viewer: Viewer, id: Option<i64>) -> Vec<Post> needs { sql.Db } fails { sql.Error } {
@@ -33,6 +35,8 @@ priv fn publish(viewer: Viewer, text: str) -> bool needs { sql.Db } fails { sql.
     if body.is_empty() || body.len() > 500 || body.contains("\0") { return false }
     let world = viewer.world
     let author = viewer.member
-    let next = sql"SELECT COALESCE(MAX(id),41)+1 FROM posts WHERE world=$world".scalar<i64>()?
+    let last = sql"SELECT COALESCE(MAX(id),41) FROM posts WHERE world=$world".scalar<i64>()?
+    if last == std.i64.MAX { fail .Constraint }
+    let next = last + 1
     sql"INSERT INTO posts(world,id,author,body) VALUES ($world,$next,$author,$body)".exec()? == 1
 }

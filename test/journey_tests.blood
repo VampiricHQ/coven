@@ -36,66 +36,111 @@ priv fn browser_post(mut user: Browser, path: str, form: str, expected: u16 = 30
 
 test "each visitor has a private circle and forms enforce membership" {
     provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
-        let _ = sql.migrate(migrations())?
-        let a = visit_home()
-        let b = visit_home()
-        assert !a.token.is_empty() && !a.cookie.is_empty() && a.cookie != b.cookie
-        let mira = a.clone()
-        assert http.call(.Get, "/posts/42", a.cookie).status == 200
-        assert !browser_post(mut a, "/session", "action=character&who=22").contains("Meet at moonrise")
-        assert http.call(.Get, "/posts/42", a.cookie).status == 404
-        assert http.call(.Get, "/posts/88", a.cookie).status == 404
-        let _ = browser_post(mut mira, "/friends/22", "action=accept", 403)
-        assert browser_post(mut a, "/friends/11", "action=accept").contains("Meet at moonrise")
-        assert http.call(.Get, "/posts/42", a.cookie).status == 200
-        assert !browser_post(mut b, "/session", "action=character&who=22").contains("Meet at moonrise")
-        let _ = browser_post(mut a, "/session", "action=character&who=11")
-        let _ = browser_post(mut a, "/friends/22", "action=remove")
-        let _ = browser_post(mut a, "/session", "action=character&who=22")
-        assert http.call(.Get, "/posts/42", a.cookie).status == 404
-        assert browser_post(mut a, "/posts", "body=%3Cb%3Ehello%3C%2Fb%3E").contains("&lt;b&gt;hello&lt;/b&gt;")
-        assert http.call(.Get, "/posts/43", b.cookie).status == 404
-        let _ = browser_post(mut a, "/session", "action=reset")
-        assert http.call(.Get, "/posts/43", a.cookie).status == 404
-        assert http.call(.Post, "/posts", a.cookie, "body=untrusted").status == 403
+        check_private_circle()?
     }
+}
+
+test "Hemocortex isolates each visitor and enforces circle membership" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("private.hcx")?
+        provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+            check_private_circle()?
+        }
+    }
+}
+
+priv fn check_private_circle() needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let a = visit_home()
+    let b = visit_home()
+    assert !a.token.is_empty() && !a.cookie.is_empty() && a.cookie != b.cookie
+    let mira = a.clone()
+    assert http.call(.Get, "/posts/42", a.cookie).status == 200
+    assert !browser_post(mut a, "/session", "action=character&who=22").contains("Meet at moonrise")
+    assert http.call(.Get, "/posts/42", a.cookie).status == 404
+    assert http.call(.Get, "/posts/88", a.cookie).status == 404
+    let _ = browser_post(mut mira, "/friends/22", "action=accept", 403)
+    assert browser_post(mut a, "/friends/11", "action=accept").contains("Meet at moonrise")
+    assert http.call(.Get, "/posts/42", a.cookie).status == 200
+    assert !browser_post(mut b, "/session", "action=character&who=22").contains("Meet at moonrise")
+    let _ = browser_post(mut a, "/session", "action=character&who=11")
+    let _ = browser_post(mut a, "/friends/22", "action=remove")
+    let _ = browser_post(mut a, "/session", "action=character&who=22")
+    assert http.call(.Get, "/posts/42", a.cookie).status == 404
+    assert browser_post(mut a, "/posts", "body=%3Cb%3Ehello%3C%2Fb%3E").contains("&lt;b&gt;hello&lt;/b&gt;")
+    assert http.call(.Get, "/posts/43", b.cookie).status == 404
+    let _ = browser_post(mut a, "/session", "action=reset")
+    assert http.call(.Get, "/posts/43", a.cookie).status == 404
+    assert http.call(.Post, "/posts", a.cookie, "body=untrusted").status == 403
 }
 
 test "two visitors can opt into the same playground and keep their sandboxes" {
     provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
-        let _ = sql.migrate(migrations())?
-        let a = visit_home()
-        let b = visit_home()
-        let _ = browser_post(mut a, "/posts", "body=private+test")
-        let _ = browser_post(mut a, "/session", "action=join")
-        assert browser_post(mut b, "/session", "action=join").contains("Guest 1")
-        let _ = browser_post(mut a, "/session", "action=character&who=22", 409)
-        let _ = browser_post(mut a, "/friends/1002", "action=invite")
-        let _ = browser_post(mut a, "/posts", "body=silk+and+mist")
-        assert http.call(.Get, "/posts/42", b.cookie).status == 404
-        let shared = browser_post(mut b, "/friends/1001", "action=accept")
-        assert shared.contains("silk and mist") && !shared.contains("private test")
-        assert browser_post(mut a, "/session", "action=leave").contains("private test")
-        let _ = browser_post(mut a, "/session", "action=reset")
-        assert http.call(.Get, "/posts/42", b.cookie).status == 200
-        let _ = browser_post(mut a, "/session", "action=join")
-        let _ = browser_post(mut a, "/friends/1002", "action=remove")
-        assert http.call(.Get, "/posts/42", b.cookie).status == 404
+        check_playground()?
     }
+}
+
+test "Hemocortex allows two visitors to share a playground and keep their sandboxes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("playground.hcx")?
+        provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+            check_playground()?
+        }
+    }
+}
+
+priv fn check_playground() needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let a = visit_home()
+    let b = visit_home()
+    let _ = browser_post(mut a, "/posts", "body=private+test")
+    let _ = browser_post(mut a, "/session", "action=join")
+    assert browser_post(mut b, "/session", "action=join").contains("Guest 1")
+    let _ = browser_post(mut a, "/session", "action=character&who=22", 409)
+    let _ = browser_post(mut a, "/friends/1002", "action=invite")
+    let _ = browser_post(mut a, "/posts", "body=silk+and+mist")
+    assert http.call(.Get, "/posts/42", b.cookie).status == 404
+    let shared = browser_post(mut b, "/friends/1001", "action=accept")
+    assert shared.contains("silk and mist") && !shared.contains("private test")
+    assert browser_post(mut a, "/session", "action=leave").contains("private test")
+    let _ = browser_post(mut a, "/session", "action=reset")
+    assert http.call(.Get, "/posts/42", b.cookie).status == 200
+    let _ = browser_post(mut a, "/session", "action=join")
+    let _ = browser_post(mut a, "/friends/1002", "action=remove")
+    assert http.call(.Get, "/posts/42", b.cookie).status == 404
 }
 
 test "expired sessions lose access and cleanup preserves later sessions" {
     provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
-        let _ = sql.migrate(migrations())?
-        let a = start_visit(1)?
-        let b = start_visit(10)?
-        assert switch_context(a, "join", 0)?
-        assert load_visit(a.handle, 7200)? is .Some
-        assert load_visit(a.handle, 7201)? is .None
-        expire_visits(7201)?
-        expire_visits(7201)?
-        assert sql"SELECT COUNT(*) FROM members WHERE world=0 OR world=1".scalar<i64>()? == 0
-        assert load_visit(b.handle, 7201)? is .Some
-        assert count_visible_posts(identity(b))? == 1
+        check_expiration()?
     }
+}
+
+test "Hemocortex expires sessions and cleanup preserves later sessions" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("expiration.hcx")?
+        provide { vamp_hemocortex.Open(path) } {
+            check_expiration()?
+        }
+    }
+}
+
+priv fn check_expiration() needs { sql.Db, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let a = start_visit(1)?
+    let b = start_visit(10)?
+    assert switch_context(a, "join", 0)?
+    assert load_visit(a.handle, 7200)? is .Some
+    assert load_visit(a.handle, 7201)? is .None
+    expire_visits(7201)?
+    expire_visits(7201)?
+    assert sql"SELECT COUNT(*) FROM members WHERE world=0 OR world=1".scalar<i64>()? == 0
+    assert load_visit(b.handle, 7201)? is .Some
+    assert count_visible_posts(identity(b))? == 1
 }

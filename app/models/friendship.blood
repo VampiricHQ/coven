@@ -17,7 +17,7 @@ priv fn circle(viewer: Viewer) -> Vec<Contact> needs { sql.Db } fails { sql.Erro
         ORDER BY m.id ASC LIMIT 60".query_as<Contact>()?
 }
 
-/// Each transition is one conditional write. A requester cannot accept their own invitation.
+/// The caller holds a write transaction. A requester cannot accept their own invitation.
 priv fn friendship(viewer: Viewer, other: i64, action: str) -> bool needs { sql.Db } fails { sql.Error } {
     let world = viewer.world
     let who = viewer.member
@@ -25,9 +25,11 @@ priv fn friendship(viewer: Viewer, other: i64, action: str) -> bool needs { sql.
     let low = if who < other { who } else { other }
     let high = if who < other { other } else { who }
     let changed = match action {
-        "invite" => sql"INSERT INTO friendships(world,low,high,requester)
-            SELECT $world,$low,$high,$who FROM members WHERE world=$world AND id=$other
-            ON CONFLICT(world,low,high) DO NOTHING".exec()?,
+        "invite" => {
+            if sql"SELECT COUNT(*) FROM members WHERE world=$world AND id=$other".scalar<i64>()? != 1 { return false }
+            sql"INSERT INTO friendships(world,low,high,requester) VALUES ($world,$low,$high,$who)
+                ON CONFLICT(world,low,high) DO NOTHING".exec()?
+        },
         "accept" => sql"UPDATE friendships SET accepted=1 WHERE world=$world AND low=$low
             AND high=$high AND requester=$other AND accepted=0".exec()?,
         "remove" => sql"DELETE FROM friendships WHERE world=$world AND low=$low AND high=$high".exec()?,
