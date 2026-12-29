@@ -58,7 +58,7 @@ priv fn mysql_submit(mut b: MysqlBrowser, form: Submission, destination: str = "
 priv fn mysql_server(mut b: MysqlBrowser, executable: str, target: str, restarted: bool)
     needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
     let cmd = std.sys.command(executable)
-    cmd.env = .Some([])
+    cmd.env = .Some(["COVEN_SHARED=1"])
     cmd.args = ["server", "--database", target.clone(), "--workers", "1", "--port", "0"]
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     defer child.abort()

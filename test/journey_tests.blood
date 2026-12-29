@@ -77,7 +77,7 @@ priv fn check_private_circle(postgres: bool = false) needs { sql.Db, http.App, s
 }
 
 test "two visitors can opt into the same playground and keep their sandboxes" {
-    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{ shared: true }, app_routes(false)) } {
         check_playground()?
     }
 }
@@ -87,7 +87,7 @@ test "Hemocortex allows two visitors to share a playground and keep their sandbo
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let path = dir.join("playground.hcx")?
-        provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+        provide { vamp_hemocortex.Open(path), Application(.{ shared: true }, app_routes(false)) } {
             check_playground()?
         }
     }

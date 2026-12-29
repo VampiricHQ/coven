@@ -18,7 +18,7 @@ test "PostgreSQL Coven runs the same private, shared, expiry and visibility jour
                        database: "$prefix$scenario", sslmode: .Disable, connect_timeout_ms: 3000 },
                 max_size: 2, acquire_timeout_ms: 500, test_on_checkout: true,
             }
-            provide { sql.pg.Open(pool), Application(.{ postgres: true }, app_routes(false)) } {
+            provide { sql.pg.Open(pool), Application(.{ postgres: true, shared: scenario == "shared" }, app_routes(false)) } {
                 assert sql.Db.dialect() == .Postgres
                 assert sql"SELECT current_setting('fsync')".scalar<str>()? == "on"
                 assert sql"SELECT current_setting('synchronous_commit')".scalar<str>()? == "on"

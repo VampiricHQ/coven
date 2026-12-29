@@ -42,17 +42,33 @@ priv fn switcher(visit: Visitor) -> html.Html {
         """
 }
 
-priv fn session_info(visit: Visitor) -> html.Html {
+priv fn closed_playground(visit: Visitor) -> html.Html {
+    html"""
+        <main>
+          <p>Shared playground · ${who_name(identity(visit).member)}</p>
+          <h1>Sharing is off</h1>
+          <p>Your private circle is saved.</p>
+          ${switcher(visit)}
+        </main>
+        """
+}
+
+priv fn session_info(visit: Visitor, shared: bool) -> html.Html {
     if visit.shared == 1 {
         return html"""
             <p>You’re in the shared playground. Invite another visitor to see each other’s notes. Your private circle is saved.</p>
             """
     }
+    let join = if shared {
+        html"""
+            <button class="outline" name="action" value="join">Join shared playground</button>
+            """
+    } else { html.Html.empty() }
     html"""
         <p>Switch characters to see who can read each note. Only you can visit this circle.</p>
         <form method="post" action="/session" class="mode-choices">
             ${proof(visit)}
-            <button class="outline" name="action" value="join">Join shared playground</button>
+            $join
             <button class="quiet" name="action" value="reset">Reset private circle</button>
         </form>
         """
@@ -126,7 +142,7 @@ priv fn notes(posts: [Post]) -> html.Html {
     html.Html.concat(cards)
 }
 
-priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, detail: bool) -> html.Html
+priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, detail: bool, shared: bool) -> html.Html
     needs { vamp_web.AssetUrls } {
     let mode = if visit.shared == 1 { "Shared playground" } else { "Private sandbox" }
     let section = if detail { "One note" } else { "The night feed" }
@@ -166,7 +182,7 @@ priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, det
                     </section>
                     <aside>
                         <section class="card circle"><h2>Your circle</h2>${people(visit, contacts)}</section>
-                        <section class="info"><h2>$mode</h2>${session_info(visit)}
+                        <section class="info"><h2>$mode</h2>${session_info(visit, shared)}
                         <p class="fine">Fictional accounts only. Your session and temporary posts expire after two hours.</p></section>
                     </aside>
                 </div>

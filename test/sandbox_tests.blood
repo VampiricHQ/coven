@@ -1,0 +1,127 @@
+namespace coven
+
+// Keep the two real visitor cookies across database and application reopens.
+// Read labels from the rendered page so a stale or missing header is visible.
+priv struct PrivateVisitors { first: VisitorJar, second: VisitorJar }
+
+priv fn private_page(jar: VisitorJar, path: str, actor: str) -> str needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path, "Cookie: ${jar.cookie}")
+    vamp_web.assert_status("GET", path, 200, response.status)
+    assert (response.header("Cache-Control") ?? "").contains("no-store")
+    let body = std.bytes.to_str(response.body.as_bytes()) ?? ""
+    assert body.contains("<span class=\"mode\">Private sandbox</span>")
+    assert body.contains("After sunset · $actor")
+    assert !body.contains("Join shared playground")
+    body
+}
+
+priv fn check_original(jar: VisitorJar) needs { http.App, std.r#test.Asserts } {
+    let home = private_page(jar, "/", "Mira")
+    assert home.contains("Meet at moonrise")
+    let reset = rendered(home, "/session", "action", "reset")
+    let _ = follow(jar, Submission { path: "/session", fields: reset.fields.replace("action=reset", "action=join") }, 404)
+    let _ = read_page(jar, "/posts/43", 404)
+    switch_to(jar, 22)
+    assert check_feed(jar, false) == "-"
+    switch_to(jar, 11)
+}
+
+priv fn exercise_private(jar: VisitorJar, note: str) needs { http.App, std.r#test.Asserts } {
+    switch_to(jar, 22)
+    let pending = private_page(jar, "/posts", "Sol")
+    let _ = follow(jar, rendered(pending, "/friends/11", "action", "accept"))
+    assert private_page(jar, "/posts/42", "Sol").contains("Meet at moonrise")
+    let _ = follow(jar, rendered(read_page(jar, "/"), "/posts", "", "", note))
+}
+
+priv fn check_visible(jar: VisitorJar, note: str, foreign: str) needs { http.App, std.r#test.Asserts } {
+    let feed = private_page(jar, "/", "Sol")
+    assert feed.contains(note) && !feed.contains(foreign)
+    assert feed.contains("href=\"/posts/42\"") && feed.contains("href=\"/posts/43\"")
+    assert private_page(jar, "/posts/42", "Sol").contains("Meet at moonrise")
+    let own = private_page(jar, "/posts/43", "Sol")
+    assert own.contains(note) && !own.contains(foreign)
+}
+
+priv fn check_persisted(jar: VisitorJar, note: str) -> i64 needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let world = fixture_world(jar)?
+    let members = sql"SELECT id,name FROM members WHERE world=$world ORDER BY id".query_as<CastRow>()?
+    assert same_cast(members, [11, 22, 33])
+    assert sql"SELECT member FROM visitors WHERE id=$world AND shared=0".scalar<i64>()? == 22
+    assert sql"SELECT accepted FROM friendships WHERE world=$world AND low=11 AND high=22".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM posts WHERE world=$world".scalar<i64>()? == 2
+    assert sql"SELECT body FROM posts WHERE world=$world AND id=43 AND author=22".scalar<str>()? == note
+    world
+}
+
+priv fn first_visit() -> PrivateVisitors needs { http.App, std.r#test.Asserts } {
+    let first = new_jar()
+    let second = new_jar()
+    assert first.cookie != second.cookie
+    check_original(first)
+    check_original(second)
+    exercise_private(first, "First lantern")
+    PrivateVisitors { first, second }
+}
+
+priv fn check_reload(visits: PrivateVisitors) needs { http.App, std.r#test.Asserts } {
+    check_visible(visits.first, "First lantern", "Second lantern")
+    check_original(visits.second)
+    // A valid submission from the changed session cannot be replayed by its neighbour.
+    let _ = follow(visits.second, rendered(read_page(visits.first, "/"), "/posts", "", "", "Unwanted note"), 403)
+    check_original(visits.second)
+    exercise_private(visits.second, "Second lantern")
+}
+
+priv fn check_both(visits: PrivateVisitors) needs { http.App, sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    check_visible(visits.first, "First lantern", "Second lantern")
+    check_visible(visits.second, "Second lantern", "First lantern")
+    let a = check_persisted(visits.first, "First lantern")?
+    let b = check_persisted(visits.second, "Second lantern")?
+    assert a > 0 && b > 0 && a != b
+}
+
+test "D01 disabling sharing lets a returning guest leave without exposing the shared feed" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        for query in seed_app() { let _ = query.exec()? }
+        let (jar, stale) = provide { Application(.{ shared: true }, app_routes(false)) } {
+            let visitor = new_jar()
+            let saved = follow(visitor, rendered(read_page(visitor, "/"), "/posts", "", "", "Private lantern"))
+            let joined = follow(visitor, rendered(saved, "/session", "action", "join"))
+            let posted = follow(visitor, rendered(joined, "/posts", "", "", "Public lantern"))
+            (visitor, rendered(posted, "/posts", "", "", "After closure"))
+        }
+        provide { Application(.{}, app_routes(false)) } {
+            let closed = read_page(jar, "/")
+            assert closed.contains("Sharing is off") && closed.contains("Shared playground · Guest 1")
+            assert !closed.contains("Public lantern") && !closed.contains("Private lantern")
+            let _ = read_page(jar, "/posts/42", 404)
+            let _ = follow(jar, stale, 403)
+            let returned = follow(jar, rendered(closed, "/session", "action", "leave"))
+            assert returned.contains("Private lantern") && !returned.contains("Public lantern")
+            assert sql"SELECT COUNT(*) FROM posts WHERE world=0".scalar<i64>()? == 1
+        }
+    }
+}
+
+test "D01 private visitors write independently to the same IDs across two reopens" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        std.sys.Clock.TestControl.advance(std.time.Duration { ns: EPOCH * 1_000_000_000 })
+        for name in ["private.sqlite3", "private.hcx"] {
+            let path = dir.join(name)?
+            assert database_action(.Prepare, path)?.applied == migrations().len()
+            if name.ends_with(".hcx") {
+                let visits = provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } { first_visit() }
+                provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } { check_reload(visits) }
+                provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } { check_both(visits)? }
+            } else {
+                let visits = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } { first_visit() }
+                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } { check_reload(visits) }
+                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } { check_both(visits)? }
+            }
+        }
+    }
+}

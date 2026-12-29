@@ -40,7 +40,7 @@ test "a standalone Hemocortex process serves the same Coven journeys" {
             assert database_action(.Status, url)?.migrations[0].state == "pending"
             assert database_action(.Create, url)?.exists
             if scenario != "visibility" { assert database_action(.Prepare, url)?.applied == migrations().len() }
-            provide { vamp_hemocortex.Open(url), Application(.{}, app_routes(false)) } {
+            provide { vamp_hemocortex.Open(url), Application(.{ shared: scenario == "playground" }, app_routes(false)) } {
                 match scenario {
                     "private" => check_private_circle()?,
                     "playground" => check_playground()?,

@@ -60,7 +60,25 @@ Keep the database server on trusted loopback. It has no authentication. The serv
 4. Switch back to Mira and remove Sol. Sol loses access to the note, while Ren keeps it.
 5. Publish your own note. Use **Reset private circle** to restore the original three people and post.
 
-To try two visitors, open an independent browser profile or private window. Choose **Join shared playground** in both sessions. Refresh to see the other guest, then send and accept a request. Return to private mode at any time. Shared identities remain distinct, and resetting one private circle leaves other visitors’ data intact.
+Private mode is the default. In a second browser profile, switch to Sol. Even
+after the first visitor accepts Mira’s request, the second Sol still has an
+empty feed and cannot open post 42. Each visitor can accept the same request
+and write a different post at `/posts/43`. The [sandbox test](test/sandbox_tests.blood)
+checks both visitors after reopening SQLite and embedded Hemocortex twice.
+
+### Local shared exercise
+
+Shared access requires an explicit server setting. For a supervised loopback
+exercise, use the compiled binary with a prepared database.
+
+```sh
+COVEN_SHARED=1 tmp/bin/coven server --database tmp/demo.sqlite3 --port 3000 --workers 2
+```
+
+Choose **Join shared playground** in two browser profiles. Refresh to see the
+other guest, then send and accept a request. Omit the setting on restart to
+close shared access. A returning guest can only return to their private circle.
+Keep sharing on loopback while reporting, review and quotas remain unfinished.
 
 ## Reproduce fixture 1
 

@@ -1,6 +1,7 @@
 namespace coven
 
 priv struct AppConfig {
+    shared: bool = false,
     postgres: bool = false,
     environment: vamp_web.Environment = .Test,
     host: str = "localhost",

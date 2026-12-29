@@ -92,7 +92,7 @@ priv fn start_app(options: BootOptions, profile: vamp_web.Profile) -> u8
 }
 
 priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, table: RouteTable, profile: vamp_web.Profile) -> u8
-    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals,
+    needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals,
             std.sys.Stdio, std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_server.StreamStats }
     fails { std.sys.IoError, http.RouteConflict } {
     let limits = options.limits
@@ -113,6 +113,7 @@ priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, t
         },
     }
     config.postgres = options.database.starts_with("pg:")
+    config.shared = std.sys.Env.var("COVEN_SHARED") == .Some("1")
     config.assets = assets
     config.environment = profile.environment
     config.workers = true

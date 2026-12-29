@@ -15,7 +15,7 @@ priv fn relationship(jar: VisitorJar, other: i64, action: str) -> Submission
 }
 
 test "A03 shared guests cannot target a reserved private identity through a crafted invitation" {
-    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{ shared: true }, app_routes(false)) } {
         let _ = sql.migrate(migrations())?
         for query in seed_app() { let _ = query.exec()? }
         let mira = guest()
@@ -77,7 +77,7 @@ test "A03 three independent visitors keep committed feed visibility across rollb
         let path = dir.join("friends.sqlite3")?
         std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
         prepare_fixture(path)?
-        let (mira, sol, ren) = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+        let (mira, sol, ren) = provide { sql.sqlite.Open(path, .{}), Application(.{ shared: true }, app_routes(false)) } {
             let a = guest()
             let b = guest()
             let c = guest()
@@ -106,7 +106,7 @@ test "A03 three independent visitors keep committed feed visibility across rollb
             let writer = fork { staged_removal(path, staged, finish) ?? false }
             let ready = staged.recv_timeout(5_000_000_000)
             let observed = try {
-                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+                provide { sql.sqlite.Open(path, .{}), Application(.{ shared: true }, app_routes(false)) } {
                     all_feeds(mira, sol, ren, true)?
                     true
                 }
@@ -115,7 +115,7 @@ test "A03 three independent visitors keep committed feed visibility across rollb
             let rolled_back = std.tasks.Task.join_ok(move writer)
             assert ready is .Ok(true) && observed is .Ok(true) && rolled_back
         }
-        provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+        provide { sql.sqlite.Open(path, .{}), Application(.{ shared: true }, app_routes(false)) } {
             all_feeds(mira, sol, ren, true)?
             let form = relationship(mira, 1002, "remove")
             let _ = follow(mira, form)
@@ -123,7 +123,7 @@ test "A03 three independent visitors keep committed feed visibility across rollb
             let _ = follow(mira, form, 409)
             all_feeds(mira, sol, ren, false)?
         }
-        provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+        provide { sql.sqlite.Open(path, .{}), Application(.{ shared: true }, app_routes(false)) } {
             assert sql"SELECT COUNT(*) FROM friendships WHERE world=0".scalar<i64>()? == 1
             assert sql"SELECT high FROM friendships WHERE world=0 AND low=1001 AND accepted=1".scalar<i64>()? == 1003
             all_feeds(mira, sol, ren, false)?

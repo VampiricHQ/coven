@@ -47,10 +47,16 @@ priv fn coven_cookie(cookies: str) -> Option<str> fails { vamp_web.SessionError 
     selected
 }
 
-priv fn submit(req: http.Request, action: str, visit: Visitor) -> http.Response
+priv fn submit(req: http.Request, action: str, visit: Visitor, shared: bool) -> http.Response
     needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let viewer = identity(visit)
     let command = form_value(req, "action") ?? ""
+    if !shared {
+        if action == "session_change" && command == "join" { return http.Response.status(404) }
+        if visit.shared == 1 && !(action == "session_change" && command == "leave") {
+            return http.Response.status(403)
+        }
+    }
     let ok = match action {
         "posts_create" => publish(viewer, form_value(req, "body") ?? "")?,
         "friends_change" => friendship(viewer, member_id(req) ?? 0, command)?,
@@ -64,8 +70,12 @@ priv fn submit(req: http.Request, action: str, visit: Visitor) -> http.Response
     http.Response.empty(303).with_header("Location", "/")
 }
 
-priv fn posts_show(req: http.Request, action: str, visit: Visitor) -> http.Response
+priv fn posts_show(req: http.Request, action: str, visit: Visitor, shared: bool) -> http.Response
     needs { sql.Db, vamp_web.AssetUrls } fails { sql.Error } {
+    if !shared && visit.shared == 1 {
+        if action == "posts_show" { return http.Response.status(404) }
+        return http.Response.html(200, closed_playground(visit))
+    }
     let viewer = identity(visit)
     let id: Option<i64> = if action == "posts_show" {
         .Some(member_id(req) ?? return http.Response.status(404))
@@ -74,7 +84,7 @@ priv fn posts_show(req: http.Request, action: str, visit: Visitor) -> http.Respo
     if id is .Some && posts.is_empty() { return http.Response.status(404) }
     let contacts = circle(viewer)?
     let total = count_visible_posts(viewer)?
-    http.Response.html(200, page(visit, contacts, posts, total, id is .Some))
+    http.Response.html(200, page(visit, contacts, posts, total, id is .Some, shared))
 }
 
 priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> http.Response
@@ -99,7 +109,7 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
                 reserve_writer(config.postgres)?
                 let visit = load_visit(current, now)? ?? return http.Response.status(403)
                 if visit.token != token { return http.Response.status(403) }
-                submit(req, action, visit)?
+                submit(req, action, visit, config.shared)?
             }
         })?
     }
@@ -113,13 +123,13 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
         })?
         let cookie = vamp_web.session_cookie(visit.handle, .{ secure: false, absolute_ms: 7_200_000 })
             ?? fail sql.Error.Internal
-        let response = posts_show(req, action, visit)?
+        let response = posts_show(req, action, visit, config.shared)?
         return response.with_header("Set-Cookie", cookie.replace("vamp_session=", "coven_session="))
     }
     sql.tx(|mut tx: sql.Tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             let visit = load_visit(current, now)? ?? return http.Response.status(403)
-            posts_show(req, action, visit)?
+            posts_show(req, action, visit, config.shared)?
         }
     })?
 }
