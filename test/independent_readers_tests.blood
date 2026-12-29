@@ -1,0 +1,132 @@
+namespace coven
+
+// Real shared sessions have their own guest keys. The test assigns the three
+// roles in F03 order. Private fixture IDs remain reserved and unselectable.
+priv fn guest() -> VisitorJar needs { http.App, std.r#test.Asserts } {
+    let jar = new_jar()
+    let home = follow(jar, rendered(read_page(jar, "/"), "/session", "action", "join"))
+    assert home.contains("Shared playground")
+    jar
+}
+
+priv fn relationship(jar: VisitorJar, other: i64, action: str) -> Submission
+    needs { http.App, std.r#test.Asserts } {
+    rendered(read_page(jar, "/"), "/friends/$other", "action", action)
+}
+
+test "A03 shared guests cannot target a reserved private identity through a crafted invitation" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        for query in seed_app() { let _ = query.exec()? }
+        let mira = guest()
+        let _ = guest()
+        let invite = relationship(mira, 1002, "invite")
+        let _ = follow(mira, Submission { path: "/friends/11", fields: invite.fields.clone() }, 409)
+        assert sql"SELECT COUNT(*) FROM friendships WHERE world=0".scalar<i64>()? == 0
+    }
+}
+
+priv fn verify_feed(jar: VisitorJar, member: i64, visible: bool)
+    needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let viewer = Viewer { world: 0, member }
+    assert count_visible_posts(viewer)? == (if visible { 1 } else { 0 })
+    let filters: Vec<Option<i64>> = [.None, .Some(42)]
+    for filter in filters {
+        let records = visible_posts(viewer, filter)?
+        if visible {
+            assert records.len() == 1 && records[0].id == 42 && records[0].author == 1001
+        } else {
+            assert records.is_empty()
+        }
+    }
+    let _ = check_feed(jar, visible)
+    let res = http.call(.Get, "/", "Cookie: ${jar.cookie}")
+    assert res.header("Cache-Control") == .Some("private, no-store")
+}
+
+priv fn all_feeds(mira: VisitorJar, sol: VisitorJar, ren: VisitorJar, accepted: bool)
+    needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    verify_feed(mira, 1001, true)?
+    verify_feed(sol, 1002, accepted)?
+    verify_feed(ren, 1003, true)?
+}
+
+// Keep the writer's change uncommitted until another connection reads the
+// same pages. A ready signal is sent only after the writer sees the removal.
+priv fn staged_removal(path: str, staged: std.sync.Channel<bool>, finish: std.sync.Channel<bool>)
+    -> bool needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, .{ busy_ms: 2000 }) } {
+        let rollback = try sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                if !friendship(.{ world: 0, member: 1001 }, 1002, "remove")? { fail sql.Error.Usage }
+                if count_visible_posts(.{ world: 0, member: 1002 })? != 0 { fail sql.Error.Usage }
+                let _ = staged.send(true)
+                if !(finish.recv_timeout(10_000_000_000) is .Ok(true)) { fail sql.Error.Timeout }
+                fail sql.Error.Transaction
+            }
+        })
+        rollback is .Err(.Transaction)
+    }
+}
+
+test "A03 three independent visitors keep committed feed visibility across rollback and removal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Test,
+              std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("friends.sqlite3")?
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        prepare_fixture(path)?
+        let (mira, sol, ren) = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+            let a = guest()
+            let b = guest()
+            let c = guest()
+            assert a.cookie != b.cookie && b.cookie != c.cookie && a.cookie != c.cookie
+            let _ = follow(a, relationship(a, 1003, "invite"))
+            let _ = follow(c, relationship(c, 1001, "accept"))
+            let request = relationship(a, 1002, "invite")
+            let _ = follow(a, request)
+            let _ = follow(a, request, 409)
+            let self_accept = Submission { path: request.path.clone(), fields: request.fields.replace("action=invite", "action=accept") }
+            let _ = follow(a, self_accept, 409)
+            let _ = follow(a, rendered(read_page(a, "/"), "/posts", "", "", "Meet at moonrise"))
+            assert sql"SELECT COUNT(*) FROM friendships WHERE world=0 AND low=1001 AND requester=1001".scalar<i64>()? == 2
+            all_feeds(a, b, c, false)?
+            std.sys.Clock.Test.advance(std.time.seconds(3))
+            let _ = follow(b, relationship(b, 1001, "accept"))
+            all_feeds(a, b, c, true)?
+            (a, b, c)
+        }
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        let staged = std.sync.Channel.new<bool>(1)
+        let finish = std.sync.Channel.new<bool>(1)
+        defer staged.release()
+        defer finish.release()
+        scope {
+            let writer = fork { staged_removal(path, staged, finish) ?? false }
+            let ready = staged.recv_timeout(5_000_000_000)
+            let observed = try {
+                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+                    all_feeds(mira, sol, ren, true)?
+                    true
+                }
+            }
+            let _ = finish.send(true)
+            let rolled_back = std.tasks.Task.join_ok(move writer)
+            assert ready is .Ok(true) && observed is .Ok(true) && rolled_back
+        }
+        provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+            all_feeds(mira, sol, ren, true)?
+            let form = relationship(mira, 1002, "remove")
+            let _ = follow(mira, form)
+            all_feeds(mira, sol, ren, false)?
+            let _ = follow(mira, form, 409)
+            all_feeds(mira, sol, ren, false)?
+        }
+        provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+            assert sql"SELECT COUNT(*) FROM friendships WHERE world=0".scalar<i64>()? == 1
+            assert sql"SELECT high FROM friendships WHERE world=0 AND low=1001 AND accepted=1".scalar<i64>()? == 1003
+            all_feeds(mira, sol, ren, false)?
+        }
+    }
+}

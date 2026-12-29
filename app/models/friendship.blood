@@ -22,6 +22,9 @@ priv fn friendship(viewer: Viewer, other: i64, action: str) -> bool needs { sql.
     let world = viewer.world
     let who = viewer.member
     if who == other || other <= 0 { return false }
+    // World zero also contains the reserved fixture identities. Only active
+    // guest IDs are eligible for relationships in the shared playground.
+    if world == 0 && (who <= 1000 || other <= 1000) { return false }
     let low = if who < other { who } else { other }
     let high = if who < other { other } else { who }
     let changed = match action {

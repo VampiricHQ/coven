@@ -84,6 +84,25 @@ with SQL reads and submits reset only in that temporary database. The test
 compares the ordered results across runs and checks that replacing Ren’s ID
 with 34 fails the cast comparison.
 
+## Check visibility from three sessions
+
+Run `blood test --engine native --slot hc-a03 -k A03`. The
+[independent-reader test](test/independent_readers_tests.blood) uses three
+shared sessions so each participant has a separate cookie. The first three
+guests (1001, 1002 and 1003) play Mira, Sol and Ren respectively. The shared
+playground rejects invitations to the reserved private IDs.
+
+Mira invites both readers, Ren accepts and Mira publishes note 42. Sol sees
+the note only after accepting. While a second SQLite connection stages a
+removal, the writer sees the change and the other readers still see their
+committed feeds. The test rolls that write back, then removes Sol through
+Mira’s form. It compares the model rows, counts, HTML and direct URLs for
+every participant after removal, retry and reopen.
+
+Coven sends `Cache-Control: private, no-store` and reads the feed and count in
+one transaction. Refreshing starts a new database read. There is no separate
+feed cache to invalidate.
+
 ## Test
 
 ```sh
