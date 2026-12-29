@@ -1,0 +1,84 @@
+namespace coven
+
+@derive(sql.Row, Copy)
+priv struct VisitorId { id: i64 }
+@derive(sql.Row)
+priv struct Visitor {
+    id: i64, handle: str, token: str, member: i64, shared: i64, deadline: i64,
+}
+
+priv fn identity(visit: Visitor) -> Viewer {
+    if visit.shared == 1 {
+        Viewer { world: 0, member: visit.id + 1000 }
+    } else {
+        Viewer { world: visit.id, member: visit.member }
+    }
+}
+
+priv fn nonce() -> str needs { std.sys.Random } fails { sql.Error } {
+    let bytes = std.sys.Random.bytes(32) ?? fail sql.Error.Internal
+    std.enc.hex_str(bytes)
+}
+
+priv fn load_visit(handle: str, now: i64) -> Option<Visitor> needs { sql.Db } fails { sql.Error } {
+    if handle.is_empty() { return .None }
+    let visits = sql"SELECT id,handle,token,member,shared,deadline FROM visitors
+        WHERE handle=$handle AND deadline > $now".query_as<Visitor>()?
+    if visits.is_empty() { .None } else { .Some(visits[0].clone()) }
+}
+
+priv fn clear_private(id: i64) needs { sql.Db } fails { sql.Error } {
+    if id <= 0 { fail .Usage }
+    let _ = sql"DELETE FROM posts WHERE world=$id".exec()?
+    let _ = sql"DELETE FROM friendships WHERE world=$id".exec()?
+    let _ = sql"DELETE FROM members WHERE world=$id".exec()?
+}
+
+priv fn expire_visits(now: i64) needs { sql.Db } fails { sql.Error } {
+    let expired = sql"SELECT id,handle,token,member,shared,deadline FROM visitors WHERE deadline <= $now".query_as<Visitor>()?
+    for row in expired {
+        let id = row.id
+        let guest = id + 1000
+        clear_private(id)?
+        let _ = sql"DELETE FROM posts WHERE world=0 AND author=$guest".exec()?
+        let _ = sql"DELETE FROM friendships WHERE world=0 AND (low=$guest OR high=$guest)".exec()?
+        let _ = sql"DELETE FROM members WHERE world=0 AND id=$guest".exec()?
+        let _ = sql"DELETE FROM visitors WHERE id=$id".exec()?
+    }
+}
+
+/// Run under a write transaction. Handles, character choices and POST tokens are server-owned.
+priv fn start_visit(now: i64) -> Visitor needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    expire_visits(now)?
+    if sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? >= 50 { fail .Busy }
+    let handle = nonce()?
+    let token = nonce()?
+    let deadline = now + 7200
+    let id = sql"INSERT INTO visitors(handle,token,deadline) VALUES ($handle,$token,$deadline)
+        RETURNING id".returning_one<VisitorId>()?.id
+    seed_sandbox(id)?
+    Visitor { id, handle, token, shared: 0, deadline, member: 11 }
+}
+
+priv fn switch_context(visit: Visitor, mode: str, who: i64) -> bool needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let id = visit.id
+    let token = nonce()?
+    if mode == "character" && visit.shared == 0 && (who == 11 || who == 22 || who == 33) {
+        return sql"UPDATE visitors SET member=$who,token=$token WHERE id=$id".exec()? == 1
+    }
+    if mode == "join" && visit.shared == 0 {
+        let name = "Guest $id"
+        let _ = sql"INSERT INTO members(world,id,name) VALUES (0,${id+1000},$name)
+            ON CONFLICT(world,id) DO NOTHING".exec()?
+        return sql"UPDATE visitors SET shared=1,token=$token WHERE id=$id".exec()? == 1
+    }
+    if mode == "leave" && visit.shared == 1 {
+        return sql"UPDATE visitors SET shared=0,token=$token WHERE id=$id".exec()? == 1
+    }
+    if mode == "reset" && visit.shared == 0 {
+        clear_private(id)?
+        seed_sandbox(id)?
+        return sql"UPDATE visitors SET member=11,token=$token WHERE id=$id".exec()? == 1
+    }
+    false
+}

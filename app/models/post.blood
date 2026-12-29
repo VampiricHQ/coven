@@ -1,0 +1,38 @@
+namespace coven
+
+@derive(sql.Row)
+priv struct Post { id: i64, author: i64, name: str, body: str }
+
+/// Direct URLs, list queries and the total must share the same access predicate.
+priv fn visible_posts_scope(viewer: Viewer, id: Option<i64>) -> sql.Query {
+    let actor = viewer.member
+    sql.where_all([
+        sql"p.world = ${viewer.world}",
+        sql"(p.author=$actor
+            OR p.author IN (SELECT low FROM friendships WHERE world=${viewer.world} AND high=$actor AND accepted=1)
+            OR p.author IN (SELECT high FROM friendships WHERE world=${viewer.world} AND low=$actor AND accepted=1))",
+        sql.opt(id, |key| sql"p.id=$key"),
+    ])
+}
+
+priv fn visible_posts(viewer: Viewer, id: Option<i64>) -> Vec<Post> needs { sql.Db } fails { sql.Error } {
+    let visible = visible_posts_scope(viewer, id)
+    sql"SELECT p.id,p.author,m.name,p.body FROM posts p
+        JOIN members m ON m.world=p.world AND m.id=p.author
+        $visible ORDER BY p.id DESC LIMIT 50".query_as<Post>()?
+}
+
+priv fn count_visible_posts(viewer: Viewer) -> i64 needs { sql.Db } fails { sql.Error } {
+    let visible = visible_posts_scope(viewer, .None)
+    sql"SELECT COUNT(*) FROM posts p $visible".scalar<i64>()?
+}
+
+/// The session controller holds a write transaction for ID allocation and insert.
+priv fn publish(viewer: Viewer, text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let body = text.trim()
+    if body.is_empty() || body.len() > 500 || body.contains("\0") { return false }
+    let world = viewer.world
+    let author = viewer.member
+    let next = sql"SELECT COALESCE(MAX(id),41)+1 FROM posts WHERE world=$world".scalar<i64>()?
+    sql"INSERT INTO posts(world,id,author,body) VALUES ($world,$next,$author,$body)".exec()? == 1
+}

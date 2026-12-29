@@ -1,0 +1,132 @@
+namespace coven
+
+priv fn post_routes() -> ResourceRoutes {
+    ResourceRoutes {
+        resource: .{
+            name: "Post", model: "app/models/post.blood", reader: "visible_posts",
+            controller: "app/controllers/posts.blood", view: "app/views/posts.blood",
+            migrations: ["db/migrate/001_members.blood", "db/migrate/002_network.blood"],
+            request_test: "test/posts_tests.blood",
+        },
+        endpoints: [
+            .{ method: .Get, pattern: "/", name: "home", handler: "posts_index" },
+            .{ method: .Get, pattern: "/posts", name: "posts_index", handler: "posts_index" },
+            .{ method: .Get, pattern: "/posts/{id}", name: "posts_show", handler: "posts_show" },
+            .{ method: .Post, pattern: "/posts", name: "posts_create", handler: "posts_create" },
+            .{ method: .Post, pattern: "/friends/{id}", name: "friends_change", handler: "friends_change" },
+            .{ method: .Post, pattern: "/session", name: "session_change", handler: "session_change" },
+        ],
+    }
+}
+
+priv fn form_value(req: http.Request, name: str) -> Option<str> {
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return .None
+    let pairs = http.parse_query_pairs(text) ?? return .None
+    let found: Option<str> = .None
+    for pair in pairs {
+        if pair.0 == name {
+            if found is .Some { return .None }
+            found = .Some(pair.1.clone())
+        }
+    }
+    found
+}
+
+priv fn member_id(req: http.Request) -> Option<i64> {
+    vamp_web.positive_id(req.param(0) ?? "")
+}
+
+/// Browser cookies cross local ports. Read only this application's session.
+priv fn coven_cookie(cookies: str) -> Option<str> fails { vamp_web.SessionError } {
+    let selected: Option<str> = .None
+    for part in cookies.split(";") {
+        let value = part.trim().strip_prefix("coven_session=") ?? continue
+        if selected is .Some { fail .Denied }
+        selected = vamp_web.session_handle("vamp_session=$value")?
+    }
+    selected
+}
+
+priv fn submit(req: http.Request, action: str, visit: Visitor) -> http.Response
+    needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let viewer = identity(visit)
+    let command = form_value(req, "action") ?? ""
+    let ok = match action {
+        "posts_create" => publish(viewer, form_value(req, "body") ?? "")?,
+        "friends_change" => friendship(viewer, member_id(req) ?? 0, command)?,
+        "session_change" => switch_context(visit, command, vamp_web.positive_id(form_value(req, "who") ?? "") ?? 0)?,
+        _ => return http.Response.status(404),
+    }
+    if !ok {
+        if action == "posts_create" { return http.Response.text(422, "Write a note of 1 to 500 bytes.") }
+        return http.Response.text(409, "That choice has changed. Refresh your circle and try again.")
+    }
+    http.Response.empty(303).with_header("Location", "/")
+}
+
+priv fn posts_show(req: http.Request, action: str, visit: Visitor) -> http.Response
+    needs { sql.Db, vamp_web.AssetUrls } fails { sql.Error } {
+    let viewer = identity(visit)
+    let id: Option<i64> = if action == "posts_show" {
+        .Some(member_id(req) ?? return http.Response.status(404))
+    } else { .None }
+    let posts = visible_posts(viewer, id)?
+    if id is .Some && posts.is_empty() { return http.Response.status(404) }
+    let contacts = circle(viewer)?
+    let total = count_visible_posts(viewer)?
+    http.Response.html(200, page(visit, contacts, posts, total, id is .Some))
+}
+
+priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> http.Response
+    needs { sql.Db, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls } fails { sql.Error } {
+    let session = vamp_server.session_input(req, config.host, false) ?? return http.Response.status(403)
+    let handle = coven_cookie(session.cookie) ?? return http.Response.status(403)
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if sql"SELECT COUNT(*) FROM visitors WHERE deadline <= $now".scalar<i64>()? != 0 {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { expire_visits(now)? }
+        })?
+    }
+    if req.method() == .Post {
+        if session.origin != .Some(session.site.clone()) { return http.Response.status(403) }
+        let current = handle ?? return http.Response.status(403)
+        let token = session.form_token ?? return http.Response.status(403)
+        return sql.tx_write(|mut tx: sql.Tx| -> http.Response {
+            provide { sql.InTx(tx.id()) } {
+                let visit = load_visit(current, now)? ?? return http.Response.status(403)
+                if visit.token != token { return http.Response.status(403) }
+                submit(req, action, visit)?
+            }
+        })?
+    }
+    let current = handle ?? ""
+    if load_visit(current, now)? is .None {
+        let visit = sql.tx_write(|mut tx: sql.Tx| -> Visitor {
+            provide { sql.InTx(tx.id()) } { start_visit(now)? }
+        })?
+        let cookie = vamp_web.session_cookie(visit.handle, .{ secure: false, absolute_ms: 7_200_000 })
+            ?? fail sql.Error.Internal
+        let response = posts_show(req, action, visit)?
+        return response.with_header("Set-Cookie", cookie.replace("vamp_session=", "coven_session="))
+    }
+    sql.tx(|mut tx: sql.Tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            let visit = load_visit(current, now)? ?? return http.Response.status(403)
+            posts_show(req, action, visit)?
+        }
+    })?
+}
+
+priv fn posts_response(req: http.Request, action: str, config: AppConfig) -> http.Response
+    needs { sql.Db, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls } {
+    let result = try dispatch_posts(req, action, config)
+    let response = match move result {
+        .Ok(res) => move res,
+        .Err(reason) => http.Response.status(match reason {
+            .Busy | .Connection | .Timeout => 503,
+            .UniqueViolation | .ForeignKeyViolation | .Constraint => 409,
+            _ => 500,
+        }),
+    }
+    response.with_header("Cache-Control", "private, no-store").with_header("X-Frame-Options", "DENY")
+}

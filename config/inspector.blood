@@ -1,0 +1,5 @@
+namespace coven.inspector
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    coven.dispatch_metadata(std.os.args())?
+}

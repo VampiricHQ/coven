@@ -1,0 +1,178 @@
+namespace coven
+
+priv fn who_name(id: i64) -> str {
+    match id { 11 => "Mira", 22 => "Sol", 33 => "Ren", _ => "Guest ${id - 1000}" }
+}
+
+priv fn seal(id: i64) -> html.Html {
+    let mark = match id { 11 => "M", 22 => "S", 33 => "R", _ => "G" }
+    let shade = match id { 11 => "berry", 22 => "honey", 33 => "jade", _ => "iris" }
+    html"<span class=\"seal $shade\" aria-hidden=\"true\">$mark</span>"
+}
+
+priv fn proof(visit: Visitor) -> html.Html {
+    html"<input type=\"hidden\" name=\"token\" value=\"${visit.token}\">"
+}
+
+priv fn switcher(visit: Visitor) -> html.Html {
+    if visit.shared == 1 {
+        return html"""
+           <form action="/session" method="post">
+             ${proof(visit)}
+             <button class="outline" name="action" value="leave">Return to private</button>
+           </form>
+           """
+    }
+    let choices: Vec<html.Html> = []
+    for id in [11i64, 22, 33] {
+        let name = who_name(id)
+        if id == visit.member {
+            choices.push(html"<span class=\"character active\">${seal(id)}$name</span>")
+        } else {
+            choices.push(html"""
+                <button class="character" name="who" value="$id">${seal(id)}$name</button>
+                """)
+        }
+    }
+    html"""
+        <form class="switcher" action="/session" method="post">
+          ${proof(visit)}<input type="hidden" name="action" value="character">
+          <span class="subtle">View as</span>${html.Html.concat(choices)}
+        </form>
+        """
+}
+
+priv fn session_info(visit: Visitor) -> html.Html {
+    if visit.shared == 1 {
+        return html"""
+            <p>You’re in the shared playground. Invite another visitor to see each other’s notes. Your private circle is saved.</p>
+            """
+    }
+    html"""
+        <p>Switch characters to see who can read each note. Only you can visit this circle.</p>
+        <form method="post" action="/session" class="mode-choices">
+            ${proof(visit)}
+            <button class="outline" name="action" value="join">Join shared playground</button>
+            <button class="quiet" name="action" value="reset">Reset private circle</button>
+        </form>
+        """
+}
+
+priv fn people(visit: Visitor, contacts: [Contact]) -> html.Html {
+    let rows: Vec<html.Html> = []
+    for person in contacts {
+        let friend = person.accepted == 1
+        let pending = person.requester > 0 && !friend
+        let incoming = pending && person.requester != identity(visit).member
+        let label = if incoming { "Invited you" } else if pending { "Request sent" }
+            else if friend { "Friends" } else { "In your world" }
+        let controls = if incoming {
+            html"""
+                <button class="small" name="action" value="accept">Accept</button>
+                <button class="quiet" name="action" value="remove">Decline</button>
+                """
+        } else if friend || pending {
+            let verb = if friend { "Remove" } else { "Cancel" }
+            html"<button class=\"quiet\" name=\"action\" value=\"remove\">$verb</button>"
+        } else {
+            html"<button class=\"outline\" name=\"action\" value=\"invite\">Invite</button>"
+        }
+        rows.push(html"""
+            <li class="person">
+                ${seal(person.id)}
+                <div class="byline"><strong>${person.name}</strong><small>$label</small></div>
+                <form action="/friends/${person.id}" method="post">${proof(visit)}$controls</form>
+            </li>
+            """)
+    }
+    if contacts.is_empty() {
+        return html"<p>You’re the first one here. Join from another browser to send an invitation.</p>"
+    }
+    html"<ul class=\"people\">${html.Html.concat(rows)}</ul>"
+}
+
+priv fn compose(visit: Visitor) -> html.Html {
+    let name = who_name(identity(visit).member)
+    html"""
+        <form action="/posts" method="post" class="card compose">
+            ${proof(visit)}
+            <label for="body">Leave a note as $name</label>
+            <textarea id="body" name="body" required rows="2" maxlength="500" placeholder="What’s stirring after dark?"></textarea>
+            <div class="compose-controls">
+                <small>Friends only · 500 bytes max</small>
+                <button class="primary" type="submit">Publish note</button>
+            </div>
+        </form>
+        """
+}
+
+priv fn notes(posts: [Post]) -> html.Html {
+    let cards: Vec<html.Html> = []
+    for post in posts {
+        cards.push(html"""
+            <article class="card note">
+               <header>${seal(post.author)}<div class="byline"><strong>${post.name}</strong><small>Friends only</small></div>
+               <a href="/posts/${post.id}">Note #${post.id} ↗</a></header>
+               <p>${post.body}</p>
+            </article>
+            """)
+    }
+    if cards.is_empty() {
+        return html"""
+            <div class="card empty"><span aria-hidden="true">☾</span><h2>Quiet tonight</h2>
+            <p>Your friends’ notes will appear here. Accept an invitation or leave the first note.</p></div>
+            """
+    }
+    html.Html.concat(cards)
+}
+
+priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, detail: bool) -> html.Html
+    needs { vamp_web.AssetUrls } {
+    let mode = if visit.shared == 1 { "Shared playground" } else { "Private sandbox" }
+    let section = if detail { "One note" } else { "The night feed" }
+    let name = who_name(identity(visit).member)
+    let writing = if detail { html.Html.empty() } else { compose(visit) }
+    let action = if detail { "← All notes" } else { "Refresh ↻" }
+    let count = if total == 1 { "1 note" } else { "$total notes" }
+    let css = html.Url.parse_local(vamp_web.stylesheet_url()) ?? return html.Html.empty()
+    html"""
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>$section · Coven</title>
+            <link rel="stylesheet" href="$css">
+          </head>
+          <body>
+            <header class="mast">
+                <div class="wrap nav">
+                    <a class="logo" href="/"><span class="bat" aria-hidden="true"></span>Coven</a>
+                    <span class="mode">$mode</span>
+                    ${switcher(visit)}
+                </div>
+            </header>
+            <main class="wrap">
+                <div class="sky">
+                    <div class="moon" aria-hidden="true"></div>
+                    <div class="ridge" aria-hidden="true"></div>
+                    <div class="intro"><span>After sunset · $name</span><h1>$section</h1></div>
+                </div>
+                <div class="columns">
+                    <section class="timeline" aria-label="Notes">
+                        $writing
+                        <div class="feed-line"><strong>$count</strong><a href="/">$action</a></div>
+                        ${notes(posts)}
+                    </section>
+                    <aside>
+                        <section class="card circle"><h2>Your circle</h2>${people(visit, contacts)}</section>
+                        <section class="info"><h2>$mode</h2>${session_info(visit)}
+                        <p class="fine">Fictional accounts only. Your session and temporary posts expire after two hours.</p></section>
+                    </aside>
+                </div>
+            </main>
+            <footer class="wrap">Coven <span>✦</span> Built with Vampiric</footer>
+          </body>
+        </html>
+        """
+}

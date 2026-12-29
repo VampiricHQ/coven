@@ -1,0 +1,16 @@
+namespace coven
+
+priv fn seed_app() -> Vec<sql.Query> {
+    [sql"INSERT INTO members (world,id,name) VALUES (0,11,'Mira'),(0,22,'Sol'),(0,33,'Ren')
+         ON CONFLICT (world,id) DO NOTHING"]
+}
+
+/// The private fixture starts with Ren connected and Sol invited.
+priv fn seed_sandbox(world: i64) needs { sql.Db } fails { sql.Error } {
+    if world <= 0 { fail .Usage }
+    let _ = sql"INSERT INTO members(world,id,name)
+        VALUES ($world,11,'Mira'),($world,22,'Sol'),($world,33,'Ren')".exec()?
+    let _ = sql"INSERT INTO friendships(world,low,high,requester,accepted)
+        VALUES ($world,11,33,11,1),($world,11,22,11,0)".exec()?
+    let _ = sql"INSERT INTO posts(world,id,author,body) VALUES ($world,42,11,'Meet at moonrise')".exec()?
+}

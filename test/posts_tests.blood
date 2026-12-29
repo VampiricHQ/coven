@@ -1,0 +1,37 @@
+namespace coven
+
+test "the same visibility rule controls feeds, counts and direct reads" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        assert sql.migrate(migrations())? == 2
+        assert sql.migrate(migrations())? == 0
+        assert (try seed_sandbox(1)) is .Ok(_)
+        let mira = Viewer { world: 1, member: 11 }
+        let sol = Viewer { world: 1, member: 22 }
+        let ren = Viewer { world: 1, member: 33 }
+        assert count_visible_posts(sol)? == 0
+        assert visible_posts(sol, .Some(42))?.is_empty()
+        assert !friendship(mira, 22, "accept")?
+        assert !friendship(sol, 22, "invite")?
+        assert (try friendship(mira, 22, "invite")) is .Ok(false)
+        assert friendship(sol, 11, "accept")?
+        assert !friendship(sol, 11, "accept")?
+        assert count_visible_posts(sol)? == 1
+        assert visible_posts(sol, .Some(42))?[0].body == "Meet at moonrise"
+        let rollback = try sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                let _ = friendship(mira, 22, "remove")?
+                fail sql.Error.Transaction
+            }
+        })
+        assert rollback is .Err(.Transaction)
+        assert visible_posts(sol, .Some(42))?.len() == 1
+        assert friendship(mira, 22, "remove")?
+        assert count_visible_posts(sol)? == 0
+        assert visible_posts(sol, .Some(42))?.is_empty()
+        assert visible_posts(mira, .Some(42))?.len() == 1
+        assert visible_posts(ren, .Some(42))?.len() == 1
+        assert friendship(sol, 11, "invite")?
+        assert friendship(mira, 22, "accept")?
+        assert count_visible_posts(sol)? == 1
+    }
+}
