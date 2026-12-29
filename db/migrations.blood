@@ -137,6 +137,10 @@ priv fn apply_database(action: Action, entries: [sql.Migration], postgres: bool 
         for row in rows {
             if row.state != "applied" { fail .Usage }
         }
+    }
+    // Keep the published migration checksums. Preparing an existing database
+    // also installs the three reserved IDs without touching any visitor's world.
+    if action == .Seed || action == .Prepare {
         for query in seed_app() { let _ = query.exec()? }
     }
     vamp_web.DatabaseReport { applied, migrations: migration_history(entries, postgres)? }

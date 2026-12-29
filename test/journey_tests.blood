@@ -133,6 +133,7 @@ test "Hemocortex expires sessions and cleanup preserves later sessions" {
 
 priv fn check_expiration(postgres: bool = false) needs { sql.Db, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
     let _ = sql.migrate(migrations(postgres))?
+    for query in seed_app() { let _ = query.exec()? }
     let a = start_visit(1)?
     let b = start_visit(10)?
     assert switch_context(a, "join", 0)?
@@ -140,7 +141,10 @@ priv fn check_expiration(postgres: bool = false) needs { sql.Db, std.sys.Random,
     assert load_visit(a.handle, 7201)? is .None
     expire_visits(7201)?
     expire_visits(7201)?
-    assert sql"SELECT COUNT(*) FROM members WHERE world=0 OR world=1".scalar<i64>()? == 0
+    assert sql"SELECT COUNT(*) FROM members WHERE world=${a.id}".scalar<i64>()? == 0
+    // The expired guest is gone. The reserved cast survives both cleanup passes.
+    let remaining = sql"SELECT id,name FROM members WHERE world=0 ORDER BY id".query_as<CastRow>()?
+    assert same_cast(remaining, [11, 22, 33])
     assert load_visit(b.handle, 7201)? is .Some
     assert count_visible_posts(identity(b))? == 1
 }

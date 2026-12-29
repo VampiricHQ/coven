@@ -1,0 +1,145 @@
+namespace coven
+
+// F03 fixture version 1, seed 1. Public IDs and the clock are stable. Session
+// secrets come from the app, and are never persisted in the expected results.
+priv const EPOCH: i64 = 1735689600
+
+@derive(sql.Row)
+priv struct CastRow { id: i64, name: str }
+
+priv fn same_cast(rows: [CastRow], ids: [i64]) -> bool {
+    if rows.len() != 3 || ids.len() != 3 { return false }
+    for i in 0..3 {
+        if rows[i].id != ids[i] { return false }
+    }
+    rows[0].name == "Mira" && rows[1].name == "Sol" && rows[2].name == "Ren"
+}
+
+priv fn verify_cast() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let members = sql"SELECT id,name FROM members ORDER BY id".query_as<CastRow>()?
+    assert same_cast(members, [11, 22, 33])
+    assert !same_cast(members, [11, 22, 34])
+}
+
+priv fn prepare_fixture(path: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.r#test.Asserts } fails { sql.Error } {
+    assert database_action(.Prepare, path)?.applied == migrations().len()
+    assert database_action(.Prepare, path)?.applied == 0
+    provide { sql.sqlite.Open(path, .{}) } { verify_cast()? }
+}
+
+test "A01 preparing a new SQLite file twice leaves exactly the three known members" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("prepared.sqlite3")?
+        prepare_fixture(path)?
+        provide { sql.sqlite.Open(path, .{}) } { verify_cast()? }
+    }
+}
+
+priv fn check_feed(jar: VisitorJar, visible: bool) -> str needs { http.App, std.r#test.Asserts } {
+    let feed = read_page(jar, "/")
+    let detail = read_page(jar, "/posts/42", if visible { 200 } else { 404 })
+    assert feed.contains("Meet at moonrise") == visible
+    assert feed.contains("href=\"/posts/42\"") == visible
+    assert detail.contains("Meet at moonrise") == visible
+    if visible {
+        assert feed.contains("<strong>1 note</strong>")
+        return "42"
+    }
+    assert feed.contains("<strong>0 notes</strong>")
+    assert detail == read_page(jar, "/posts/88", 404)
+    "-"
+}
+
+priv fn switch_to(jar: VisitorJar, id: i64) needs { http.App, std.r#test.Asserts } {
+    let _ = follow(jar, rendered(read_page(jar, "/"), "/session", "who", "$id"))
+}
+
+priv fn check_readers(jar: VisitorJar, accepted: bool) -> str needs { http.App, std.r#test.Asserts } {
+    switch_to(jar, 11)
+    let mira = check_feed(jar, true)
+    switch_to(jar, 33)
+    let ren = check_feed(jar, true)
+    switch_to(jar, 22)
+    let sol = check_feed(jar, accepted)
+    "$mira/$sol/$ren"
+}
+
+priv fn fixture_world(jar: VisitorJar) -> i64 needs { sql.Db } fails { sql.Error } {
+    let handle = jar.cookie.split("=")[1]
+    sql"SELECT id FROM visitors WHERE handle=$handle".scalar<i64>()?
+}
+
+priv fn drive_fixture(jar: VisitorJar, other: VisitorJar)
+    needs { http.App, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.r#test.Asserts } fails { sql.Error } {
+    let accept = FixtureAction { key: "Accept", second: 3, actor: 22, verb: "accept", target: 11 }
+    let remove = FixtureAction { key: "Remove", second: 4, actor: 11, verb: "remove", target: 22 }
+    let world = fixture_world(jar)?
+    assert sql"SELECT COUNT(*) FROM friendships WHERE world=$world AND requester=11".scalar<i64>()? == 2
+    assert sql"SELECT accepted FROM friendships WHERE world=$world AND low=11 AND high=22".scalar<i64>()? == 0
+    switch_to(jar, 22)
+    assert check_readers(jar, false) == "42/-/42"
+    begin_action(accept)
+    let _ = follow(jar, rendered(read_page(jar, "/"), "/friends/${accept.target}", "action", accept.verb))
+    assert check_readers(jar, true) == "42/42/42"
+    switch_to(other, 22)
+    assert check_feed(other, false) == "-"
+    begin_action(remove)
+    let rollback = try sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            if !friendship(Viewer { world, member: remove.actor }, remove.target, remove.verb)? { fail sql.Error.Usage }
+            fail sql.Error.Transaction
+        }
+    })
+    assert rollback is .Err(.Transaction)
+    assert check_readers(jar, true) == "42/42/42"
+    switch_to(jar, remove.actor)
+    let form = rendered(read_page(jar, "/"), "/friends/${remove.target}", "action", remove.verb)
+    let _ = follow(jar, form)
+    let _ = follow(jar, form, 409)
+    switch_to(jar, 22)
+    assert check_readers(jar, false) == "42/-/42"
+}
+
+priv fn observe_restart(jar: VisitorJar) -> str
+    needs { http.App, sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let world = fixture_world(jar)?
+    let members = sql"SELECT id,name FROM members WHERE world=$world ORDER BY id".query_as<CastRow>()?
+    assert same_cast(members, [11, 22, 33])
+    assert sql"SELECT COUNT(*) FROM friendships WHERE world=$world".scalar<i64>()? == 1
+    let friend = sql"SELECT high FROM friendships WHERE world=$world AND low=11 AND accepted=1".scalar<i64>()?
+    assert friend == 33
+    assert sql"SELECT body FROM posts WHERE world=$world AND id=42 AND author=11".scalar<str>()? == "Meet at moonrise"
+    let ordered = check_readers(jar, false)
+    let _ = follow(jar, rendered(read_page(jar, "/"), "/session", "action", "reset"))
+    assert sql"SELECT accepted FROM friendships WHERE world=$world AND low=11 AND high=22".scalar<i64>()? == 0
+    "$ordered/$friend"
+}
+
+test "A01 version 1 seed 1 repeats the same ordered observations after restart and reset" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let runs: Vec<str> = []
+        for name in ["first.sqlite3", "replay.sqlite3"] {
+            let path = dir.join(name)?
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.TestControl.advance(std.time.Duration { ns: EPOCH * 1_000_000_000 })
+                prepare_fixture(path)?
+                let jar = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+                    let first = new_jar()
+                    let second = new_jar()
+                    assert first.cookie != second.cookie
+                    drive_fixture(first, second)?
+                    first
+                }
+                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+                    runs.push(observe_restart(jar)?)
+                }
+            }
+        }
+        assert runs.len() == 2 && runs[0] == runs[1]
+    }
+}

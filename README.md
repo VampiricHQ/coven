@@ -59,6 +59,31 @@ Keep the database server on trusted loopback. It has no authentication. The serv
 
 To try two visitors, open an independent browser profile or private window. Choose **Join shared playground** in both sessions. Refresh to see the other guest, then send and accept a request. Return to private mode at any time. Shared identities remain distinct, and resetting one private circle leaves other visitors’ data intact.
 
+## Reproduce fixture 1
+
+The [A01 test](test/a01_tests.blood) runs seed 1 twice with a UTC clock starting
+at Unix second `1735689600`. The fictional adults have stable public IDs.
+Mira is 31 (ID 11), Sol is 29 (ID 22) and Ren is 34 (ID 33).
+
+Preparation installs three reserved IDs in world 0. The shared contacts
+list excludes those IDs. Each private circle has its own copy of the cast.
+Initially Mira’s friends-only note 42 says “Meet at moonrise”, Ren is a friend
+and Sol has a pending invitation. Sol submits `Accept` at +3 seconds. At +4
+seconds the test rolls back one removal, then Mira submits `Remove` and retries
+it. The retry returns 409 with no new changes. After reopening, Mira and Ren
+still see the note. Sol’s feed is empty and the direct link returns 404.
+
+```sh
+blood test --engine native --slot hc-a01 test/a01_tests.blood
+```
+
+Each run prepares a new temporary SQLite file twice. The [Blood client](test/fixtures/requests_tests.blood)
+uses the in-process HTTP handler, reads the rendered forms, follows redirects
+and keeps two independent cookies. It reopens the file, compares the pages
+with SQL reads and submits reset only in that temporary database. The test
+compares the ordered results across runs and checks that replacing Ren’s ID
+with 34 fails the cast comparison.
+
 ## Test
 
 ```sh
