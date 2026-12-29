@@ -4,6 +4,9 @@ A small vampire social network built with [Vampiric Web](https://github.com/mapl
 
 SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The native app also supports [Hemocortex](https://github.com/maplepreneur/hemocortex) in embedded and standalone modes through the same Blood `sql.Db` queries. Both modes are experimental.
 
+[MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
+It also supports the existing database modes. The standard app keeps SQLite as its default.
+
 ## Run locally
 
 Use Blood 0.0.24 and the `vamp` CLI. This checkout includes Vampiric’s generated framework packages and a dependency lock. No sibling repositories are needed.

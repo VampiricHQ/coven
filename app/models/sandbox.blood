@@ -54,8 +54,13 @@ priv fn start_visit(now: i64) -> Visitor needs { sql.Db, std.sys.Random } fails 
     let handle = nonce()?
     let token = nonce()?
     let deadline = now + 7200
-    let id = sql"INSERT INTO visitors(handle,token,deadline) VALUES ($handle,$token,$deadline)
-        RETURNING id".returning_one<VisitorId>()?.id
+    let id = if sql.Db.dialect() == .Mysql {
+        let _ = sql"INSERT INTO visitors(handle,token,deadline) VALUES ($handle,$token,$deadline)".exec()?
+        sql"SELECT LAST_INSERT_ID()".scalar<i64>()?
+    } else {
+        sql"INSERT INTO visitors(handle,token,deadline) VALUES ($handle,$token,$deadline)
+            RETURNING id".returning_one<VisitorId>()?.id
+    }
     seed_sandbox(id)?
     Visitor { id, handle, token, shared: 0, deadline, member: 11 }
 }
@@ -68,8 +73,13 @@ priv fn switch_context(visit: Visitor, mode: str, who: i64) -> bool needs { sql.
     }
     if mode == "join" && visit.shared == 0 {
         let name = "Guest $id"
-        let _ = sql"INSERT INTO members(world,id,name) VALUES (0,${id+1000},$name)
-            ON CONFLICT(world,id) DO NOTHING".exec()?
+        if sql.Db.dialect() == .Mysql {
+            let _ = sql"INSERT INTO members(world,id,name) VALUES (0,${id+1000},$name)
+                ON DUPLICATE KEY UPDATE id=members.id".exec()?
+        } else {
+            let _ = sql"INSERT INTO members(world,id,name) VALUES (0,${id+1000},$name)
+                ON CONFLICT(world,id) DO NOTHING".exec()?
+        }
         return sql"UPDATE visitors SET shared=1,token=$token WHERE id=$id".exec()? == 1
     }
     if mode == "leave" && visit.shared == 1 {

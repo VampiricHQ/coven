@@ -30,8 +30,17 @@ priv fn friendship(viewer: Viewer, other: i64, action: str) -> bool needs { sql.
     let changed = match action {
         "invite" => {
             if sql"SELECT COUNT(*) FROM members WHERE world=$world AND id=$other".scalar<i64>()? != 1 { return false }
-            sql"INSERT INTO friendships(world,low,high,requester) VALUES ($world,$low,$high,$who)
-                ON CONFLICT(world,low,high) DO NOTHING".exec()?
+            if sql.Db.dialect() == .Mysql {
+                // The controller already holds the writer lock. Avoid a
+                // duplicate insert, which would poison the transaction.
+                if sql"SELECT COUNT(*) FROM friendships WHERE world=$world AND low=$low AND high=$high".scalar<i64>()? > 0 {
+                    return false
+                }
+                sql"INSERT INTO friendships(world,low,high,requester) VALUES ($world,$low,$high,$who)".exec()?
+            } else {
+                sql"INSERT INTO friendships(world,low,high,requester) VALUES ($world,$low,$high,$who)
+                    ON CONFLICT(world,low,high) DO NOTHING".exec()?
+            }
         },
         "accept" => sql"UPDATE friendships SET accepted=1 WHERE world=$world AND low=$low
             AND high=$high AND requester=$other AND accepted=0".exec()?,

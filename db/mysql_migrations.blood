@@ -1,0 +1,67 @@
+namespace coven
+
+// MySQL 8.4 canonical definitions. Each version has exactly one implicit-commit statement.
+priv fn mysql_book() -> sql.Migration {
+    sql.Migration { version: 0, name: "mysql_history", up: "CREATE TABLE `mysql_history` (
+  `version` bigint NOT NULL,
+  `name` varchar(40) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `checksum` char(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`version`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" }
+}
+
+priv fn mysql_steps() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 1, name: "members", up: "CREATE TABLE `members` (
+  `world` bigint NOT NULL,
+  `id` bigint NOT NULL,
+  `name` varchar(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`world`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 2, name: "visitors", up: "CREATE TABLE `visitors` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `handle` varchar(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `token` varchar(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `member` bigint NOT NULL DEFAULT '11',
+  `shared` bigint NOT NULL DEFAULT '0',
+  `deadline` bigint NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `handle` (`handle`),
+  KEY `visitors_deadline` (`deadline`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 3, name: "friendships", up: "CREATE TABLE `friendships` (
+  `world` bigint NOT NULL,
+  `low` bigint NOT NULL,
+  `high` bigint NOT NULL,
+  `requester` bigint NOT NULL,
+  `accepted` bigint NOT NULL DEFAULT '0',
+  PRIMARY KEY (`world`,`low`,`high`),
+  KEY `by_high` (`world`,`high`,`low`),
+  CONSTRAINT `friendship_high` FOREIGN KEY (`world`, `high`) REFERENCES `members` (`world`, `id`),
+  CONSTRAINT `friendship_low` FOREIGN KEY (`world`, `low`) REFERENCES `members` (`world`, `id`),
+  CONSTRAINT `binary_state` CHECK ((`accepted` in (0,1))),
+  CONSTRAINT `ordered_pair` CHECK ((`low` < `high`)),
+  CONSTRAINT `participant` CHECK (((`requester` = `low`) or (`requester` = `high`)))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 4, name: "posts", up: "CREATE TABLE `posts` (
+  `world` bigint NOT NULL,
+  `id` bigint NOT NULL,
+  `author` bigint NOT NULL,
+  `body` varchar(500) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`world`,`id`),
+  KEY `by_author` (`world`,`author`,`id`),
+  CONSTRAINT `post_author` FOREIGN KEY (`world`, `author`) REFERENCES `members` (`world`, `id`),
+  CONSTRAINT `post_length` CHECK ((length(`body`) between 1 and 500))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+    ]
+}
+
+priv fn mysql_seed() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO members(world,id,name) VALUES (0,11,'Mira'),(0,22,'Sol'),(0,33,'Ren')
+        ON DUPLICATE KEY UPDATE id=members.id".exec()?
+    if !mysql_cast_ready()? { fail .Constraint }
+}
+
+priv fn mysql_cast_ready() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM members WHERE world=0 AND ((id=11 AND name='Mira') OR (id=22 AND name='Sol') OR (id=33 AND name='Ren'))".scalar<i64>()? == 3
+}
