@@ -1,0 +1,82 @@
+namespace coven
+
+// This is the README path, including the actual command-line migrations,
+// two HTTP workers and the session cookie that outlives both processes.
+priv fn tutorial_build(entry: str, binary: str) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["build", entry.clone(), "--frozen", "--release", "--slot", "coven-tutorial", "-o", binary.clone()]
+    cmd.timeout_ns = 300_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+}
+
+priv fn tutorial_stop(mut child: std.sys.IoChild)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? fail std.sys.io(.Invalid, "tutorial shutdown")
+    assert child.wait_within(10_000_000_000)? == .Some(.Code(0))
+}
+
+priv fn tutorial_visit(mut browser: MysqlBrowser, binary: str, target: str, restart: bool)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.r#test.Asserts } fails { std.sys.IoError } {
+    if !restart {
+        let prepare = std.sys.command(binary)
+        prepare.args = ["db", "prepare", "--database", target.clone()]
+        let result = std.sys.Process.run_status(prepare)?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        assert result.stdout.contains("\"applied\":${migrations().len()}")
+    }
+
+    let cmd = std.sys.command(binary)
+    cmd.env = .Some([])
+    cmd.args = ["server", "--database", target.clone(), "--workers", "2", "--port", "0"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer child.abort()
+    browser.port = coven_http_port(mut child, 2)?
+    let _ = mysql_request(mut browser, "/ready")?
+    let feed = mysql_request(mut browser, "/")?
+    let note = "Meet at moonrise"
+    if !restart {
+        assert feed.contains("Private sandbox") && feed.contains(note)
+        let sol = mysql_submit(mut browser, rendered(feed, "/session", "who", "22"))?
+        assert sol.contains("0 notes") && !sol.contains(note)
+        let missing = mysql_request(mut browser, "/posts/88", "", 404)?
+        assert mysql_request(mut browser, "/posts/42", "", 404)? == missing
+        feed = mysql_submit(mut browser, rendered(sol, "/friends/11", "action", "accept"))?
+    }
+    assert feed.contains("After sunset · Sol") && feed.contains("1 note") && feed.contains(note)
+    assert mysql_request(mut browser, "/posts/42")?.contains(note)
+    let live = mysql_request(mut browser, "/posts/42?live=1")?
+    assert live.contains("data-vamp-live=\"connected\"") && live.contains(note)
+    tutorial_stop(mut child)?
+}
+
+@timeout(ms: 720_000)
+test "D05 accept Mira's invitation over HTTP and reopen both Hemocortex modes as Sol" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
+              std.sys.Clock.Live, std.sys.Net.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let app = dir.join("coven")?
+        let database = dir.join("demo_db")?
+        tutorial_build("coven.main", app)?
+        tutorial_build("demo_db.main", database)?
+
+        // Reuse the loopback HTTP client from the MySQL comparison tests.
+        // The database path and URL here select Hemocortex exclusively.
+        let embedded = MysqlBrowser {}
+        let file = dir.join("embedded.hcx")?
+        for restart in [false, true] { tutorial_visit(mut embedded, app, file, restart)? }
+
+        let remote = MysqlBrowser {}
+        for restart in [false, true] {
+            let cmd = std.sys.command(database)
+            cmd.args = [dir.join("standalone.hcx")?, "0"]
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+            defer child.abort()
+            let url = server_path(mut child)?
+            tutorial_visit(mut remote, app, url, restart)?
+            tutorial_stop(mut child)?
+        }
+        assert embedded.cookie != remote.cookie
+    }
+}

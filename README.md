@@ -31,30 +31,78 @@ tmp/bin/coven server --database tmp/demo.sqlite3 --port 3000 --workers 2
 
 ## Try Hemocortex
 
-See the [Hemocortex 0.0.1 guide](docs/hemocortex-0.0.1.md) for pinned revisions and restart checks.
+Accept Mira’s invitation as Sol and check that the friendship survives a restart.
+Start in an empty directory with Git and the Blood 0.0.24 native toolchain.
+The [lockfile](package.lock) pins the adapter and database for both builds.
+See the [Hemocortex guide](docs/hemocortex-0.0.1.md) for release history.
 
-Build the native app as above. Stop the previous HTTP server before reusing its port. To embed the engine, use a new `.hcx` file. All HTTP workers share one journal owner.
+```sh
+git clone --depth=1 https://github.com/VampiricHQ/coven.git
+cd coven
+blood pkg fetch
+git diff --exit-code -- package.lock
+mkdir -p tmp/bin
+blood build coven.main --frozen --release -o tmp/bin/coven
+blood build demo_db.main --frozen --release -o tmp/bin/demo_db
+```
+
+### Embedded
+
+Stop any previous server on port 3000. A local `.hcx` path selects the
+embedded engine. Both HTTP workers share the same journal owner.
 
 ```sh
 tmp/bin/coven db prepare --database tmp/embedded.hcx
-tmp/bin/coven server --database tmp/embedded.hcx --port 3000 --workers 2
+tmp/bin/coven server --database tmp/embedded.hcx --workers 2 --port 3000
 ```
 
-For standalone mode, build the pinned server in this checkout. Run it in its own terminal with a separate file.
+1. Open [Coven](http://127.0.0.1:3000/) in a fresh browser profile. Switch from Mira to **Sol**. The feed shows **0 notes** and [note 42](http://127.0.0.1:3000/posts/42) returns 404.
+2. Return to the feed and click **Accept** next to Mira. Open **Meet at moonrise** using the **Note #42** link. Choose **Watch live** to check the read-only view.
+3. Leave the browser open. Stop Coven with Ctrl+C, run the same `server` command again, then open the feed. Sol should still see the note in the feed and on its own page. Keep the same host, port and cookies. Finish before the hourly private reset.
+
+### Standalone
+
+Stop Coven. Start the pinned database server with a separate file. Keep it
+on trusted loopback because it has no authentication.
 
 ```sh
-blood build demo_db.main --release -o tmp/hc_server
-tmp/hc_server tmp/coven.hcx 22122
+tmp/bin/demo_db tmp/standalone.hcx 22122
 ```
 
-After the server prints `READY`, run these commands from Coven. Each worker opens its own connection.
+When it prints `READY`, open another terminal in the same checkout.
+The `hc://` URL gives each worker its own database connection.
 
 ```sh
 tmp/bin/coven db prepare --database hc://127.0.0.1:22122
-tmp/bin/coven server --database hc://127.0.0.1:22122 --port 3000 --workers 2
+tmp/bin/coven server --database hc://127.0.0.1:22122 --workers 2 --port 3000
 ```
 
-Keep the database server on trusted loopback. It has no authentication. The server owns its file, so the app takes only the host and port. Use the same `--database` argument for `db create`, `db status`, `db migrate` and `db seed`. Jobs and task runners still require SQLite.
+Repeat steps 1 and 2 in a fresh browser profile. To restart, stop Coven first,
+then stop `demo_db`. Run the same `demo_db` command again with
+`tmp/standalone.hcx`. Wait for `READY` before repeating the Coven `server`
+command. Reload the feed and note 42 as Sol in the same profile.
+
+Use the same `--database` argument for `db create`, `db status`,
+`db migrate` and `db seed`. Jobs and task runners still require SQLite.
+
+### Verify both paths
+
+The [tutorial test](test/tutorial_tests.blood) builds both executables,
+prepares fresh files and submits the rendered forms over HTTP. It keeps the
+session cookie while restarting each process and rechecks the feed, detail
+and live view.
+
+```sh
+blood test --frozen --engine native test/tutorial_tests.blood
+```
+
+Follow the request from the [controller](app/controllers/posts.blood)
+through the [friendship model](app/models/friendship.blood) and
+[network migration](db/migrate/002_network.blood). The
+[post reader](app/models/post.blood) decides who sees a note. Each private
+session expires after two hours. **Reset private circle** restores the
+fixture immediately. The optional [shared playground](PLAYGROUND.md) resets
+every 30 minutes and keeps separate friendships.
 
 ## Try the visibility rule
 

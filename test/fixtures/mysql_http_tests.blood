@@ -76,22 +76,27 @@ priv fn mysql_server(mut b: MysqlBrowser, executable: str, target: str, restarte
     cmd.args = ["server", "--database", target.clone(), "--workers", "1", "--port", "0"]
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     defer child.abort()
+    b.port = coven_http_port(mut child, 1)?
+    let _ = mysql_request(mut b, "/ready")?
+    mysql_journey(mut b, restarted)?
+    if restarted { mysql_shared(mut b, key)? }
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? fail std.sys.io(.Invalid, "shutdown")
+    assert child.wait_within(5_000_000_000)? == .Some(.Code(0))
+}
+
+priv fn coven_http_port(mut child: std.sys.IoChild, workers: u64) -> u16
+    needs { std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
     let output = std.bytes.Bytes.new()
     let end = std.sys.Clock.now() + 10_000_000_000
     loop {
         let now = std.sys.Clock.now()
         if now >= end { fail std.sys.io(.TimedOut, "startup") }
         let n = child.read_stdout_within(mut output, end - now)?
-        if n == 0 || output.len() > 4096 { fail std.sys.io(.Invalid, "MySQL startup") }
+        if n == 0 || output.len() > 4096 { fail std.sys.io(.Invalid, "Coven startup") }
         if output.byte(output.len() - 1) == 10 { break }
     }
     let line = output.to_str() ?? fail std.sys.io(.Invalid, "startup encoding")
     let event = std.json.decode<vamp_web.ServerReady>(line) ?? fail std.sys.io(.Invalid, "startup JSON")
-    assert event.event == "ready" && event.port > 0 && event.workers == .Some(1)
-    b.port = event.port
-    let _ = mysql_request(mut b, "/ready")?
-    mysql_journey(mut b, restarted)?
-    if restarted { mysql_shared(mut b, key)? }
-    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? fail std.sys.io(.Invalid, "shutdown")
-    assert child.wait_within(5_000_000_000)? == .Some(.Code(0))
+    assert event.event == "ready" && event.port > 0 && event.workers == .Some(workers)
+    event.port
 }
