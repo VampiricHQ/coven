@@ -46,7 +46,7 @@ priv fn mysql_request(mut b: MysqlBrowser, path: str, fields: str = "", expected
             assert value == "${split.after.len()}"
         }
     }
-    assert path == "/ready" || !b.cookie.is_empty() || path == "/moderator"
+    assert !b.cookie.is_empty() || path == "/ready" || path == "/up" || path == "/moderator" || path == "/editor/posts/new"
     if expected == 303 { return location }
     split.after.clone()
 }
