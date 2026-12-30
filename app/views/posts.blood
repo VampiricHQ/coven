@@ -42,11 +42,12 @@ priv fn switcher(visit: Visitor) -> html.Html {
         """
 }
 
-priv fn closed_playground(visit: Visitor) -> html.Html {
+priv fn closed_playground(visit: Visitor, cycle: DemoCycle) -> html.Html {
     html"""
         <main>
           <p>Shared playground · ${who_name(identity(visit).member)}</p>
           <h1>Sharing is off</h1>
+          ${cycle_caption(cycle)}
           <p>Your private circle is saved.</p>
           ${switcher(visit)}
         </main>
@@ -155,7 +156,7 @@ priv fn notes(visit: Visitor, posts: [Post]) -> html.Html {
     html.Html.concat(cards)
 }
 
-priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, detail: bool, shared: bool) -> html.Html
+priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, detail: bool, shared: bool, cycle: DemoCycle) -> html.Html
     needs { vamp_web.AssetUrls } {
     let mode = if visit.shared == 1 { "Shared playground" } else { "Private sandbox" }
     let section = if detail { "One note" } else { "The night feed" }
@@ -195,8 +196,8 @@ priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, det
                     </section>
                     <aside>
                         <section class="card circle"><h2>Your circle</h2>${people(visit, contacts)}</section>
-                        <section class="info"><h2>$mode</h2>${session_info(visit, shared)}
-                        <p class="fine">Fictional accounts only. Your session and temporary posts expire after two hours.</p></section>
+                        <section class="info"><h2>$mode</h2>${cycle_caption(cycle)}${session_info(visit, shared)}
+                        <p class="fine">Fictional accounts only. Your session ends after two hours.</p></section>
                     </aside>
                 </div>
             </main>

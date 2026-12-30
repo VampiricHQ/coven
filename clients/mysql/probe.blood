@@ -17,7 +17,7 @@ priv fn resume() needs { sql.Db } fails { sql.Error } {
     check((try coven.prepare_mysql()) is .Err(.MigrationMismatch { version: 2 }))?
     check(sql"SELECT COUNT(*) FROM mysql_history".scalar<i64>()? == 1)?
     sql.Db.exec_script("ALTER TABLE visitors DROP COLUMN unexpected")?
-    check(coven.prepare_mysql()? == 7)?
+    check(coven.prepare_mysql()? == 8)?
     check(coven.prepare_mysql()? == 0)?
     check(sql"SELECT COUNT(*) FROM members".scalar<i64>()? == 3)?
     check((try sql"INSERT INTO members(world,id,name) VALUES (0,11,'Duplicate')".exec()) is .Err(.UniqueViolation))?

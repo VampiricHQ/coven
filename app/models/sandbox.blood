@@ -40,13 +40,17 @@ priv fn expire_visits(now: i64) needs { sql.Db } fails { sql.Error } {
         let id = row.id
         let guest = id + 1000
         clear_private(id)?
+        let _ = sql"DELETE FROM demo_cycles WHERE slot=$id".exec()?
+        let _ = sql"DELETE FROM visitors WHERE id=$id".exec()?
+        // A shared note belongs to the current playground generation. Keep
+        // the inactive byline through its deadline even after cookie expiry.
+        if sql"SELECT COUNT(*) FROM demo_cycles WHERE slot=0 AND deadline>$now".scalar<i64>()? > 0 { continue }
         let _ = sql"DELETE FROM play_rates WHERE room=0 AND actor=$guest".exec()?
         let _ = sql"DELETE FROM play_blocks WHERE room=0 AND (low=$guest OR high=$guest)".exec()?
         let _ = sql"DELETE FROM play_reports WHERE room=0 AND author=$guest".exec()?
         let _ = sql"DELETE FROM posts WHERE world=0 AND author=$guest".exec()?
         let _ = sql"DELETE FROM friendships WHERE world=0 AND (low=$guest OR high=$guest)".exec()?
         let _ = sql"DELETE FROM members WHERE world=0 AND id=$guest".exec()?
-        let _ = sql"DELETE FROM visitors WHERE id=$id".exec()?
     }
 }
 
@@ -65,6 +69,7 @@ priv fn start_visit(now: i64) -> Visitor needs { sql.Db, std.sys.Random } fails 
             RETURNING id".returning_one<VisitorId>()?.id
     }
     seed_sandbox(id)?
+    schedule_private(id, now, deadline)?
     Visitor { id, handle, token, shared: 0, deadline, member: 11 }
 }
 
@@ -89,9 +94,33 @@ priv fn switch_context(visit: Visitor, mode: str, who: i64) -> bool needs { sql.
         return sql"UPDATE visitors SET shared=0,token=$token WHERE id=$id".exec()? == 1
     }
     if mode == "reset" && visit.shared == 0 {
-        clear_private(id)?
-        seed_sandbox(id)?
-        return sql"UPDATE visitors SET member=11,token=$token WHERE id=$id".exec()? == 1
+        rollover_private(id)?
+        install_cycle(id, demo_cycle(id)?.deadline)?
+        return true
     }
     false
+}
+
+priv fn rollover_private(slot: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    clear_private(slot)?
+    seed_sandbox(slot)?
+    let proof = nonce()?
+    let _ = sql"UPDATE visitors SET member=11,token=$proof WHERE id=$slot".exec()?
+}
+
+priv fn rollover_shared(now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let _ = sql"DELETE FROM posts WHERE world=0".exec()?
+    let _ = sql"DELETE FROM friendships WHERE world=0".exec()?
+    let _ = sql"DELETE FROM play_blocks WHERE room=0".exec()?
+    let _ = sql"DELETE FROM play_rates WHERE room=0".exec()?
+    let _ = sql"DELETE FROM play_reports WHERE room=0".exec()?
+    let stale = sql"SELECT m.id FROM members m LEFT JOIN visitors v ON m.id=v.id+1000
+        WHERE m.world=0 AND m.id>1000 AND (v.id IS NULL OR v.deadline<=$now)".query_as<VisitorId>()?
+    for guest in stale { let _ = sql"DELETE FROM members WHERE world=0 AND id=${guest.id}".exec()? }
+    let shared = sql"SELECT id FROM visitors WHERE shared=1".query_as<VisitorId>()?
+    for row in shared {
+        let proof = nonce()?
+        let _ = sql"UPDATE visitors SET token=$proof WHERE id=${row.id}".exec()?
+    }
+    install_cycle(0, now + 1800)?
 }

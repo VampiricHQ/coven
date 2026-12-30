@@ -5,7 +5,7 @@ priv fn post_routes() -> ResourceRoutes {
         resource: .{
             name: "Post", model: "app/models/post.blood", reader: "visible_posts",
             controller: "app/controllers/posts.blood", view: "app/views/posts.blood",
-            migrations: ["db/migrate/001_members.blood", "db/migrate/002_network.blood", "db/migrate/003_playground.blood"],
+            migrations: ["db/migrate/001_members.blood", "db/migrate/002_network.blood", "db/migrate/003_playground.blood", "db/migrate/004_cycles.blood"],
             request_test: "test/posts_tests.blood",
         },
         endpoints: [
@@ -80,15 +80,17 @@ priv fn submit(req: http.Request, action: str, visit: Visitor, shared: bool, now
         if action == "posts_create" { return http.Response.text(422, "Write a note of 1 to 500 bytes.") }
         return http.Response.text(409, "That choice has changed. Refresh your circle and try again.")
     }
+    if action == "session_change" && command == "join" { schedule_shared(now + 1800)? }
     if limited { play_charge(0, viewer.member, now)? }
     http.Response.empty(303).with_header("Location", "/")
 }
 
 priv fn posts_show(req: http.Request, action: str, visit: Visitor, shared: bool) -> http.Response
     needs { sql.Db, vamp_web.AssetUrls } fails { sql.Error } {
+    let cycle = demo_cycle(identity(visit).world)?
     if !shared && visit.shared == 1 {
         if action == "posts_show" { return http.Response.status(404) }
-        return http.Response.html(200, closed_playground(visit))
+        return http.Response.html(200, closed_playground(visit, cycle))
     }
     let viewer = identity(visit)
     let id: Option<i64> = if action == "posts_show" {
@@ -98,7 +100,7 @@ priv fn posts_show(req: http.Request, action: str, visit: Visitor, shared: bool)
     if id is .Some && posts.is_empty() { return http.Response.status(404) }
     let contacts = circle(viewer)?
     let total = count_visible_posts(viewer)?
-    http.Response.html(200, page(visit, contacts, posts, total, id is .Some, shared))
+    http.Response.html(200, page(visit, contacts, posts, total, id is .Some, shared, cycle))
 }
 
 priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> http.Response
@@ -106,14 +108,7 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
     let session = vamp_server.session_input(req, config.host, false) ?? return http.Response.status(403)
     let handle = coven_cookie(session.cookie) ?? return http.Response.status(403)
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    if sql"SELECT COUNT(*) FROM visitors WHERE deadline <= $now".scalar<i64>()? != 0 {
-        sql.tx_write(|mut tx: sql.Tx| -> () {
-            provide { sql.InTx(tx.id()) } {
-                reserve_writer(config.postgres)?
-                expire_visits(now)?
-            }
-        })?
-    }
+    maintain_demos(now, config.postgres)?
     if req.method() == .Post {
         if session.origin != .Some(session.site.clone()) { return http.Response.status(403) }
         let current = handle ?? return http.Response.status(403)

@@ -158,6 +158,6 @@ blood test -k standalone
 
 ## Demo boundaries
 
-This is a local development example. Use fictional data. Sessions expire after two hours. The next application request removes expired visitors, private circles and their shared guest activity. At most 50 sessions can be active. A restart preserves unexpired sessions in the database.
+This is a local development example. Use fictional data. A [private circle resets](PLAYGROUND.md#reset-schedule) after one hour. Its session expires after two hours. Shared activity has a separate 30-minute schedule. At most 50 sessions can be active. A restart preserves unexpired sessions in the database.
 
 Shared mode uses manual refresh. The local review queue uses one operator key. Keep it on loopback. Automatic live updates, public hosting and additional database providers require separate verification.

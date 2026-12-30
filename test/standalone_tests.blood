@@ -21,7 +21,7 @@ priv fn server_path(mut child: std.sys.IoChild) -> str needs { std.sys.Clock } f
 }
 
 test "a standalone Hemocortex process serves the same Coven journeys" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Random.Live,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
@@ -31,6 +31,7 @@ test "a standalone Hemocortex process serves the same Coven journeys" {
         build.timeout_ns = 180_000_000_000
         let result = std.sys.Process.run_status(build)?
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        crash_during_reset(binary, dir.join("replaced.hcx")?)?
         let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
         for scenario in ["moderation", "private", "playground", "expiration", "visibility"] {
             let child_cmd = std.sys.command(binary)
