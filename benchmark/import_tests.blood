@@ -6,3 +6,102 @@ test "the trial overlay recognizes only frozen fixtures and locks each session t
     assert identity(visit).world == 1 && identity(visit).member == 86
     assert who_name(86) == "Member86" && who_name(22) == "Sol"
 }
+
+test "two lanes share one member, enforce their own CSRF tokens and preserve post visibility" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = apply_database(.Prepare, migrations())?
+        trial_insert(["member,11,0,0,1735689610,Mira,31", "member,22,0,0,1735689621,Sol,29",
+            "member,33,0,0,1735689632,Ren,34", "member,90,0,0,1735689689,Member90,40"], "member")?
+        trial_insert(["friendship,1,11,33,1735689700,accepted,", "friendship,2,11,22,1735689701,pending,"], "friendship")?
+        trial_insert(["post,42,11,0,1735689941,Meet at moonrise,friends"], "post")?
+        trial_head(42)?
+        let deadline = std.sys.Clock.wall().ns / 1_000_000_000 + 7200
+        let data = trial_sessions(90, deadline)?
+        install_cycle(1, deadline)?
+        let text = data.to_str() ?? fail sql.Error.Internal
+        let lines = text.lines()
+        assert lines.len() == 180
+        let sessions = Vec.new<TrialSession>()
+        for i in 0u64..lines.len() {
+            let row = std.json.decode<TrialSession>(lines[i])?
+            assert row.lane == i%2 && row.actor == i/2+1 && row.cookie.len() == 64
+            sessions.push(move row)
+        }
+        assert http.call(.Get, "/").status == 403
+        let mira = Browser { cookie: "Cookie: coven_session=${sessions[20].cookie}\r\n", token: "" }
+        let other = Browser { cookie: "Cookie: coven_session=${sessions[21].cookie}\r\n", token: "" }
+        let sol = "Cookie: coven_session=${sessions[42].cookie}\r\n"
+        let ren = "Cookie: coven_session=${sessions[64].cookie}\r\n"
+        let page = http.call(.Get, "/?target=90", mira.cookie)
+        assert page.status == 200 && html_body(page).contains("action=\"/friends/90\"")
+        assert !html_body(page).contains("action=\"/session\"")
+        mira.token = form_token(page)
+        other.token = form_token(http.call(.Get, "/", other.cookie))
+        assert mira.token.len() == 64 && other.token.len() == 64 && mira.token != other.token
+        assert http.call(.Get, "/posts/42", sol).status == 404
+        assert http.call(.Get, "/posts/999", sol).status == 404
+        assert http.call(.Get, "/posts/42", ren).status == 200
+        let wrong = Browser { cookie: other.cookie.clone(), token: mira.token.clone() }
+        let _ = browser_post(mut wrong, "/posts", "body=Blocked", 403)
+        let _ = browser_post(mut other, "/session", "action=character&who=22", 404)
+        let _ = browser_post(mut other, "/moderator", "action=pause", 404)
+        let _ = browser_post(mut other, "/reports/42", "action=report", 404)
+        let _ = browser_post(mut mira, "/friends/90", "action=invite")
+        let _ = browser_post(mut other, "/friends/90", "action=invite", 409)
+        let result = browser_post(mut other, "/posts", "body=Friends+post+8")
+        assert result.contains("Friends post 8") && !result.contains("Blocked")
+        assert html_body(http.call(.Get, "/", mira.cookie)).contains("Friends post 8")
+        assert !html_body(http.call(.Get, "/", sol)).contains("Friends post 8")
+        assert sql"SELECT requester FROM friendships WHERE world=1 AND low=11 AND high=90 AND accepted=0".scalar<i64>()? == 11
+        assert sql"SELECT last_id FROM post_heads WHERE world=1".scalar<i64>()? == 43
+    }
+}
+
+test "batched readers match the application joins for both edge directions, hidden rows, blocks and totals" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = apply_database(.Prepare, migrations())?
+        trial_insert(["member,11,0,0,1,Mira,31", "member,22,0,0,1,Sol,29",
+            "member,33,0,0,1,Ren,34", "member,90,0,0,1,Member90,40"], "member")?
+        trial_insert(["friendship,1,11,33,2,accepted,", "friendship,2,22,11,2,pending,",
+            "friendship,3,90,33,2,accepted,"], "friendship")?
+        let rows = Vec.new<str>()
+        for id in 1u64..131 { rows.push("post,$id,${[11i64, 22, 33, 90][id%4]},0,3,Sample $id,friends") }
+        trial_insert(rows, "post")?
+        trial_head(130)?
+        let _ = sql"INSERT INTO play_blocks(room,low,high) VALUES(1,11,22)".exec()?
+        let _ = sql"INSERT INTO play_reports(ticket,room,kind,item,author,reporter,sample,verdict)
+            VALUES('ticket',1,1,128,11,33,'sample',1)".exec()?
+        for actor in [11i64, 22, 33, 90] {
+            let viewer = Viewer { world: 1, member: actor }
+            let expected = circle(viewer)?
+            let edges = trial_edges(viewer)?
+            let contacts = trial_circle(viewer, edges, 0)?
+            assert expected.len() == contacts.len()
+            for i in 0u64..expected.len() {
+                assert expected[i].id == contacts[i].id && expected[i].name == contacts[i].name
+                assert expected[i].requester == contacts[i].requester && expected[i].accepted == contacts[i].accepted
+            }
+            let ids: Vec<Option<i64>> = [.None, .Some(4), .Some(128), .Some(129), .Some(130), .Some(999)]
+            for id in ids {
+                let original = visible_posts(viewer, id)?
+                let (actual, total) = trial_feed(viewer, edges, id)?
+                assert count_visible_posts(viewer)? == total && original.len() == actual.len()
+                for i in 0u64..original.len() {
+                    assert original[i].id == actual[i].id && original[i].body == actual[i].body
+                    assert original[i].author == actual[i].author && original[i].name == actual[i].name
+                }
+            }
+        }
+        let mira = Viewer { world: 1, member: 11 }
+        assert trial_circle(mira, trial_edges(mira)?, 22)?.is_empty()
+        let status = try sql.tx_write(|mut tx: sql.Tx| -> bool {
+            provide { sql.InTx(tx.id()) } {
+                if publish(mira, "withdrawn")? { fail sql.Error.Usage }
+                false
+            }
+        })
+        assert status is .Err(.Usage)
+        assert sql"SELECT last_id FROM post_heads WHERE world=1".scalar<i64>()? == 130
+        assert sql"SELECT COUNT(*) FROM posts WHERE world=1 AND id>130".scalar<i64>()? == 0
+    }
+}

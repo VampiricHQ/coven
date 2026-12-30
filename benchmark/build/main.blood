@@ -11,10 +11,15 @@ priv fn overlay(name: str, raw: str) -> str fails { std.sys.IoError } {
     let code = raw.clone()
     match name {
         "main.blood" => {
-            code = swap_once(code, "priv const RELEASE_BUILD: bool = false", "priv const RELEASE_BUILD: bool = true")?
+            code = swap_once(code, "let args = std.os.args()", "let args = std.os.args()
+    if args.is_empty() || !(args[0] == \"server\" || args[0] == \"bench-import\" ||
+        (args.len() > 1 && args[0] == \"db\" && args[1] == \"prepare\")) { return 2 }")?
+            code = swap_once(code, "if RELEASE_BUILD && options.editor", "if options.editor")?
             code = swap_once(code, "let options = try {", "if args.len() > 0 && args[0] == \"bench-import\" { return bench_import(args)? }
     let options = try {")?
             code = swap_once(code, "config.shared = std.sys.Env.var(\"COVEN_SHARED\") == .Some(\"1\") && !config.moderator_digest.is_empty()", "config.shared = false")?
+            code = swap_once(code, "config.moderator_digest = operator_digest(std.sys.Env.var(\"COVEN_MODERATOR\") ?? \"\")", "")?
+            code = swap_once(code, "std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net", "std.sys.Clock, std.sys.Fs, std.sys.Net")?
         },
         "config/workers.blood" => code = swap_once(code, "app_action(req, config, table)", "bench_timed(req, config, table)")?,
         "db/migrate/001_members.blood" => code = swap_once(code, "name TEXT NOT NULL,",
@@ -22,27 +27,40 @@ priv fn overlay(name: str, raw: str) -> str fails { std.sys.IoError } {
         "db/migrate/002_network.blood" => {
             code = swap_once(code, "PRIMARY KEY(world, low, high)", "fixture_id BIGINT, created_s BIGINT, PRIMARY KEY(world, low, high)")?
             code = swap_once(code, "body TEXT NOT NULL CHECK", "created_s BIGINT, body TEXT NOT NULL CHECK")?
+            code = swap_once(code, "CREATE TABLE posts (", "CREATE TABLE post_heads (world BIGINT PRIMARY KEY, last_id BIGINT NOT NULL);
+             CREATE TABLE posts (")?
         },
         "db/migrations.blood" => code = swap_once(code, "if action == .Seed || action == .Prepare {", "if action == .Seed {")?,
         "app/models/circle.blood" => code = swap_once(code, "world: visit.id, member: visit.member", "world: 1, member: visit.member")?,
         "app/views/posts.blood" => {
             code = swap_once(code, "Guest $${id - 1000}", "Member$$id")?
             code = swap_once(code, "Private sandbox", "Fixture trial")?
+            code = swap_once(code, "                    $${switcher(visit)}", "")?
+            code = swap_once(code, "$${cycle_caption(cycle)}$${session_info(visit, shared)}", "")?
+            code = swap_once(code, "Friends in your private circle", "Accepted friends")?
         },
-        "app/models/friendship.blood" => {
-            code = swap_once(code, "fn circle(viewer: Viewer)", "fn circle(viewer: Viewer, target: i64 = 0)")?
-            code = swap_once(code, "let id = viewer.member", "let id = viewer.member
-    let requested = if target > 0 { sql\"AND m.id=$$target\" } else { sql\"\" }")?
-            code = swap_once(code, "ORDER BY m.id ASC LIMIT 60", "$$requested ORDER BY m.id ASC LIMIT 60")?
+        "app/models/post.blood" => code = swap_once(code,
+            "sql\"SELECT COALESCE(MAX(id),41) FROM posts WHERE world=$$world\".scalar<i64>()?", "trial_last(world)?")?,
+        "app/controllers/post_inputs.blood" => {
+            for (pattern, endpoint, handler) in [("/session","session_change","session_change"), ("/moderator","moderator","moderate"), ("/reports/{id}","report_post","report_post")] {
+                code = swap_once(code, ".{ method: .Post, pattern: \"$pattern\", name: \"$endpoint\", handler: \"$handler\" },", "")?
+            }
         },
         "app/controllers/posts.blood" => {
-            code = swap_once(code, "let contacts = circle(viewer)?", "let contacts = circle(viewer, trial_target(req))?")?
-            code = swap_once(code, "let now = std.sys.Clock.wall()", "if handle is .None || action == \"session_change\" { return http.Response.status(403) }
+            code = swap_once(code, "let posts = visible_posts(viewer, id)?", "let edges = trial_edges(viewer)?
+    let (posts, total) = trial_feed(viewer, edges, id)?")?
+            code = swap_once(code, "let contacts = circle(viewer)?", "let contacts = trial_circle(viewer, edges, trial_target(req))?")?
+            code = swap_once(code, "let total = count_visible_posts(viewer)?", "")?
+            code = swap_once(code, "let now = std.sys.Clock.wall()", "if handle is .None { return http.Response.status(403) }
     let now = std.sys.Clock.wall()")?
+            code = swap_once(code, "maintain_demos(now, config.postgres)?", "")?
             let block = code.split_once("if load_visit(current, now)? is .None {") ?? fail std.sys.io(.Invalid, name)
             let next = block.after.split_once("    sql.tx(|mut tx: sql.Tx| -> http.Response {") ?? fail std.sys.io(.Invalid, name)
-            code = "${block.before}if load_visit(current, now)? is .None { return http.Response.status(403) }
-    sql.tx(|mut tx: sql.Tx| -> http.Response {${next.after}"
+            code = "${block.before}sql.tx(|mut tx: sql.Tx| -> http.Response {${next.after}"
+            code = swap_once(code, "            let visit = load_visit(current, now)? ?? return http.Response.status(403)
+            posts_show", "            if config.postgres { let _ = sql\"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY\".exec()? }
+            let visit = load_visit(current, now)? ?? return http.Response.status(403)
+            posts_show")?
         },
         _ => {},
     }
@@ -91,4 +109,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Ra
     command.stderr = .Inherit
     command.timeout_ns = 420_000_000_000
     if std.sys.Process.run_status(command)?.status == .Code(0) { 0 } else { 1 }
+}
+
+test "the worker edit applies only to its staged source and refuses source drift" {
+    let dispatch = "app_action(req, config, table)"
+    assert overlay("config/workers.blood", dispatch)? == "bench_timed(req, config, table)"
+    assert overlay("config/routes.blood", dispatch)? == dispatch
+    assert (try overlay("config/workers.blood", "another_action()")) is .Err(_)
+    assert (try overlay("config/workers.blood", "$dispatch\n$dispatch")) is .Err(_)
 }

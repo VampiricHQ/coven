@@ -63,11 +63,17 @@ priv layer TimedCalls(count: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>
     ..
 }
 
+priv fn timed_action(req: http.Request, config: AppConfig, table: RouteTable,
+    count: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>) -> http.Response
+    needs { sql.Db, std.sys.Random, std.sys.Clock, vamp_web.Events } {
+    provide { TimedCalls(count, elapsed) } { app_action(req, config, table) }
+}
+
 priv fn bench_timed(req: http.Request, config: AppConfig, table: RouteTable) -> http.Response
     needs { sql.Db, std.sys.Random, std.sys.Clock, vamp_web.Events } {
     let count = std.sync.Atomic.new<u64>(0)
     let elapsed = std.sync.Atomic.new<u64>(0)
-    let response = provide { TimedCalls(count, elapsed) } { app_action(req, config, table) }
+    let response = timed_action(req, config, table, count, elapsed)
     response.with_header("X-Bench-Calls", "${count.load(.SeqCst)}")
         .with_header("X-Bench-Ns", "${elapsed.load(.SeqCst)}")
 }

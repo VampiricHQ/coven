@@ -1,0 +1,149 @@
+namespace coven
+
+// Frozen v3 inputs only. The checked Coven CSV has no quotes, embedded LF or
+// embedded comma. Reject changes before interpreting any field or opening a DB.
+priv fn trial_scale(bytes: [u8]) -> u64 fails { sql.Error } {
+    match std.enc.hex_str(std.crypto.sha256(bytes)) {
+        "8a52a2eb6b6a6779ebbe05cfc70b7c5922557cbda53135e401dbba90943aef1c" => 100,
+        "18ce439e7cb1d2c1a6271c62b0964275af34b96e26529be03ec82efe152bc175" => 10_000,
+        _ => fail .Usage,
+    }
+}
+
+priv fn trial_target(req: http.Request) -> i64 {
+    let query = std.bytes.to_str(req.query()) ?? return 0
+    vamp_web.positive_id(query.strip_prefix("target=") ?? return 0) ?? 0
+}
+
+@derive(std.Json)
+priv struct TrialSession { actor: u64, lane: u64, cookie: str }
+
+priv fn trial_bind(mut params: Vec<sql.Val>, value: str) -> str needs { sql.Db } {
+    params.push(.Text(value.clone()))
+    if sql.Db.dialect() == .Sqlite { "?${params.len()}" } else { "$$${params.len()}" }
+}
+
+priv fn trial_insert(rows: [str], kind: str) needs { sql.Db } fails { sql.Error } {
+    let statement = match kind {
+        "member" => "INSERT INTO members(world,id,name,age,created_s) VALUES ",
+        "friendship" => "INSERT INTO friendships(world,low,high,requester,accepted,fixture_id,created_s) VALUES ",
+        "post" => "INSERT INTO posts(world,id,author,body,created_s) VALUES ",
+        _ => fail sql.Error.Usage,
+    }
+    let params = Vec.new<sql.Val>()
+    for i in 0u64..rows.len() {
+        let fields = rows[i].split(",")
+        if fields.len() != 7 || fields[0] != kind { fail .Usage }
+        let id = std.num.parse_i64(fields[1]) ?? fail sql.Error.Usage
+        let actor = std.num.parse_i64(fields[2]) ?? fail sql.Error.Usage
+        let at = std.num.parse_i64(fields[4]) ?? fail sql.Error.Usage
+        if i > 0 { statement.push(",") }
+        if kind == "friendship" {
+            let other = std.num.parse_i64(fields[3]) ?? fail sql.Error.Usage
+            let low = std.num.min(actor, other)
+            let high = std.num.max(actor, other)
+            let accepted = if fields[5] == "accepted" { 1i64 } else { 0i64 }
+            statement.push("(1,$low,$high,$actor,$accepted,$id,$at)")
+        } else {
+            let value = trial_bind(mut params, fields[5])
+            if kind == "member" {
+                let age = std.num.parse_i64(fields[6]) ?? fail sql.Error.Usage
+                statement.push("(1,$id,$value,$age,$at)")
+            } else {
+                statement.push("(1,$id,$actor,$value,$at)")
+            }
+        }
+    }
+    if sql.exec(statement, params)? != rows.len().to_i64() { fail .Internal }
+}
+
+priv fn trial_sessions(n: u64, deadline: i64) -> std.bytes.Bytes needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let roster = std.bytes.Bytes.new()
+    let pos = 0u64
+    while pos < n {
+        let end = std.num.min(n, pos + 200)
+        let params = Vec.new<sql.Val>()
+        let statement = "INSERT INTO visitors(handle,token,member,shared,deadline) VALUES "
+        for actor in pos+1..end+1 {
+            for lane in 0u64..2 {
+                let cookie = nonce()?
+                let handle = trial_bind(mut params, cookie)
+                let proof = trial_bind(mut params, nonce()?)
+                if params.len() > 2 { statement.push(",") }
+                statement.push("($handle,$proof,$actor,0,$deadline)")
+                roster.push_str(std.json.encode(TrialSession { actor, lane, cookie }))
+                roster.push_byte(10)
+            }
+        }
+        if sql.exec(statement, params)? != (end-pos).to_i64()*2 { fail .Internal }
+        pos = end
+    }
+    move roster
+}
+
+// Hold a writer for each bounded chunk. The session roster becomes usable
+// only after all rows are complete. Discard interrupted trials, never resume.
+priv fn trial_load(input: str, n: u64, postgres: bool) -> std.bytes.Bytes
+    needs { sql.Db, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    if !schema_ready(postgres)? || sql"SELECT COUNT(*) FROM members".scalar<i64>()? != 0 ||
+        sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? != 0 ||
+        sql"SELECT COUNT(*) FROM demo_cycles".scalar<i64>()? != 0 { fail .Usage }
+    let lines = input.lines()
+    let posts = if n == 100 { 800u64 } else { 230_000u64 }
+    if lines.len() != 1 + 3*n + posts { fail .Usage }
+    let pos = 1u64
+    for (kind, count) in [("member", n), ("friendship", n*2), ("post", posts)] {
+        let end = pos + count
+        while pos < end {
+            let stop = std.num.min(end, pos + 900)
+            trial_insert(lines[pos..stop], kind)?
+            pos = stop
+        }
+    }
+    sql.tx_write(|mut tx: sql.Tx| -> std.bytes.Bytes {
+        provide { sql.InTx(tx.id()) } {
+            reserve_writer(postgres)?
+            trial_head(posts.to_i64())?
+            let deadline = std.sys.Clock.wall().ns / 1_000_000_000 + 7200
+            let roster = trial_sessions(n, deadline)?
+            install_cycle(1, deadline)?
+            move roster
+        }
+    })?
+}
+
+priv fn trial_open(target: str, text: str, n: u64) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    fails { sql.Error } {
+    let _ = boot_options(["db","status","--database",target.clone()]) ?? fail sql.Error.Usage
+    if target.starts_with("pg:") {
+        let pool = pg_config(target)?
+        provide { sql.pg.Open(pool) } { return trial_load(text, n, true)? }
+    }
+    if !vamp_hemocortex.remote(target) && !(std.sys.Fs.exists(target) ?? false) { fail .Usage }
+    if vamp_hemocortex.selected(target) {
+        provide { vamp_hemocortex.Open(target) } { return trial_load(text, n, false)? }
+    }
+    provide { sql.sqlite.Open(target, .{}) } { trial_load(text, n, false)? }
+}
+
+priv fn bench_import(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll,
+            std.sys.TlsRoots, std.sys.Dns } fails { std.sys.IoError } {
+    if args.len() != 7 || args[1] != "--database" || args[3] != "--fixture" || args[5] != "--roster" ||
+       !args[4].starts_with("/") || !args[6].starts_with("/") {
+        return report(2, "bench-import --database TARGET --fixture ABSCSV --roster ABSFILE")?
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(args[4], 24_000_000) ?? return report(2, "fixture unavailable")?
+    let n = trial_scale(bytes.view_of()) ?? return report(2, "expected frozen Coven v3 fixture")?
+    let text = bytes.to_str() ?? return report(2, "invalid fixture encoding")?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(args[6]), .ReadWriteCreateNew, 384)
+        ?? return report(2, "a new roster path is required")?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.mode & 511 != 384 { return report(2, "cannot guarantee a private roster")? }
+    let data = trial_open(args[2], text, n) ?? return report(1, "trial import failed, discard this trial")?
+    std.sys.Fs.write_all(fd, data.view_of())?
+    std.sys.Fs.sync(fd, .Stable)?
+    std.sys.Stdio.write_out("{\"world\":1,\"members\":$n,\"sessions\":${n*2}}\n")?
+    0
+}

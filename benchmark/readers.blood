@@ -1,0 +1,98 @@
+namespace coven
+
+// One transaction per request. The original join predicates need the
+// entire posts x friendships product before pagination on some engines.
+// Materialize only the current member's canonical edges, never that product.
+@derive(Copy, sql.Row)
+priv struct TrialEdge { peer: i64, requester: i64, accepted: i64 }
+
+@derive(sql.Row)
+priv struct TrialMember { id: i64, name: str }
+
+@derive(sql.Row)
+priv struct TrialNote { id: i64, author: i64, body: str }
+
+priv fn trial_edges(viewer: Viewer) -> Vec<TrialEdge> needs { sql.Db } fails { sql.Error } {
+    let who = viewer.member
+    let world = viewer.world
+    let edges = sql"SELECT high AS peer, requester, accepted FROM friendships
+        WHERE world=$world AND low=$who".query_as<TrialEdge>()?
+    let incoming = sql"SELECT low AS peer, requester, accepted FROM friendships
+        WHERE world=$world AND high=$who".query_as<TrialEdge>()?
+    for edge in move incoming { edges.push(move edge) }
+    move edges
+}
+
+priv fn trial_exclude(rows: [VisitorId]) -> sql.Query {
+    let ids = Vec.new<i64>()
+    for row in rows { ids.push(row.id) }
+    if ids.is_empty() { sql"" } else { sql"AND id NOT IN ${sql.list(ids)}" }
+}
+
+priv fn trial_circle(viewer: Viewer, edges: [TrialEdge], target: i64) -> Vec<Contact>
+    needs { sql.Db } fails { sql.Error } {
+    let world = viewer.world
+    let who = viewer.member
+    let blocked = sql"SELECT high AS id FROM play_blocks WHERE room=$world AND low=$who".query_as<VisitorId>()?
+    let other = sql"SELECT low AS id FROM play_blocks WHERE room=$world AND high=$who".query_as<VisitorId>()?
+    for row in other { blocked.push(row) }
+    let omit = trial_exclude(blocked)
+    let requested = if target > 0 { sql"AND id=$target" } else { sql"" }
+    let members = sql"SELECT id,name FROM members WHERE world=$world AND id<>$who AND (world>0 OR id>1000)
+        $omit $requested ORDER BY id ASC LIMIT 60".query_as<TrialMember>()?
+    let contacts = Vec.new<Contact>()
+    for member in move members {
+        let contact = Contact { id: member.id, name: move member.name, requester: 0, accepted: 0 }
+        for edge in edges {
+            if edge.peer == contact.id {
+                contact.requester = edge.requester
+                contact.accepted = edge.accepted
+                break
+            }
+        }
+        contacts.push(move contact)
+    }
+    move contacts
+}
+
+// Use one shared visibility predicate for list, direct lookup and count.
+// The authenticated author is visible even with no friends. Pending edges
+// grant no access. Like the original, blocks affect the contact list and
+// hidden verdicts affect posts. The author's name always comes from members.
+priv fn trial_feed(viewer: Viewer, edges: [TrialEdge], id: Option<i64>) -> (Vec<Post>, i64)
+    needs { sql.Db } fails { sql.Error } {
+    let world = viewer.world
+    let authors: Vec<i64> = [viewer.member]
+    for edge in edges {
+        if edge.accepted == 1 { authors.push(edge.peer) }
+    }
+    let hidden = sql"SELECT item AS id FROM play_reports WHERE room=$world AND kind=1 AND verdict=1".query_as<VisitorId>()?
+    let omit = trial_exclude(hidden)
+    let visible = sql"WHERE world=$world AND author IN ${sql.list(authors)} $omit"
+    let direct = sql.opt(id, |key| sql"AND id=$key")
+    let notes = sql"SELECT id,author,body FROM posts $visible $direct ORDER BY id DESC LIMIT 50".query_as<TrialNote>()?
+    let total = sql"SELECT COUNT(*) FROM posts $visible".scalar<i64>()?
+    let names = sql"SELECT id,name FROM members WHERE world=$world AND id IN ${sql.list(authors)}".query_as<TrialMember>()?
+    let posts = Vec.new<Post>()
+    for note in move notes {
+        let name = for row in names {
+            if row.id == note.author { break row.name.clone() }
+        } else { fail sql.Error.Internal }
+        posts.push(Post { id: note.id, author: note.author, name, body: move note.body })
+    }
+    (move posts, total)
+}
+
+// The importer loads contiguous fixture IDs in order. Publications are the
+// only subsequent mutations of posts in a trial. Advance the high-water
+// mark and insert the post within the original writer transaction.
+priv fn trial_head(last: i64) needs { sql.Db } fails { sql.Error } {
+    if sql"INSERT INTO post_heads(world,last_id) VALUES(1,$last)".exec()? != 1 { fail .Internal }
+}
+
+priv fn trial_last(world: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let last = sql"SELECT last_id FROM post_heads WHERE world=$world".scalar<i64>()?
+    if last == std.i64.MAX { fail .Constraint }
+    if sql"UPDATE post_heads SET last_id=last_id+1 WHERE world=$world AND last_id=$last".exec()? != 1 { fail .Busy }
+    last
+}
