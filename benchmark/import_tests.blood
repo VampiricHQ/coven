@@ -1,0 +1,8 @@
+namespace coven
+
+test "the trial overlay recognizes only frozen fixtures and locks each session to its own member" {
+    assert (try trial_scale(b"malformed")) is .Err(.Usage)
+    let visit = Visitor { id: 15, handle: "", token: "", member: 86, shared: 0, deadline: 0 }
+    assert identity(visit).world == 1 && identity(visit).member == 86
+    assert who_name(86) == "Member86" && who_name(22) == "Sol"
+}
