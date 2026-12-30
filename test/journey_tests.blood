@@ -50,14 +50,18 @@ priv fn check_playground(postgres: bool = false) needs { sql.Db, http.App, std.r
     let _ = browser_post(mut a, "/friends/1002", "action=invite")
     let _ = browser_post(mut a, "/posts", "body=silk+and+mist")
     assert http.call(.Get, "/posts/42", b.cookie).status == 404
+    live_closed(b.cookie, "/posts/42?live=1")
     let shared = browser_post(mut b, "/friends/1001", "action=accept")
     assert shared.contains("silk and mist") && !shared.contains("private test")
+    let (detail, watch) = snapshot(b, "/posts/42?live=1")
+    assert detail.contains("silk and mist") && !detail.contains("private test")
     assert browser_post(mut a, "/session", "action=leave").contains("private test")
     let _ = browser_post(mut a, "/session", "action=reset")
     assert http.call(.Get, "/posts/42", b.cookie).status == 200
     let _ = browser_post(mut a, "/session", "action=join")
     let _ = browser_post(mut a, "/friends/1002", "action=remove")
     assert http.call(.Get, "/posts/42", b.cookie).status == 404
+    live_closed(b.cookie, watch)
 }
 
 test "expired sessions lose access and cleanup preserves later sessions" {

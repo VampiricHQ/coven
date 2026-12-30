@@ -86,6 +86,24 @@ close shared access. A returning guest can only return to their private circle.
 Use **Report note** or **Block** for another guest. The local operator can
 review reports and pause all sharing without affecting private circles.
 
+### Watch an authorized feed
+
+Choose **Watch live** on the feed or an individual note in the SQL app.
+The server sends a Refresh header so the browser checks for changes every
+two seconds. **Refresh** checks immediately. **Back to normal** returns
+to the forms. The MongoDB comparison and benchmark builds keep manual reads.
+
+To try it with two profiles, accept a friendship in the shared playground
+and open the live feed in the second profile. Publish a note in the first.
+Only accepted friends and the author see it. The server checks visibility
+again before serving the updated page. Dropping the friendship, switching
+characters or modes, a reset, or session expiry ends the old watch with a
+404 on the next check. Removing a shared friend also invalidates open forms
+for both guests. Pausing sharing does the same for all shared guests.
+Reload the regular feed to get fresh forms and choose **Watch live** again.
+An offline browser can reload the watch URL to catch up with committed
+changes while its session and permissions are still valid.
+
 ## Reproduce fixture 1
 
 The [A01 test](test/a01_tests.blood) runs seed 1 twice with a UTC clock starting

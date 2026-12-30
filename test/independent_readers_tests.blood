@@ -120,7 +120,10 @@ test "A03 three independent visitors keep committed feed visibility across rollb
             let form = relationship(mira, 1002, "remove")
             let _ = follow(mira, form)
             all_feeds(mira, sol, ren, false)?
-            let _ = follow(mira, form, 409)
+            let _ = follow(mira, form, 403)
+            let fresh = relationship(mira, 1002, "invite")
+            let retry = Submission { path: fresh.path.clone(), fields: fresh.fields.replace("invite", "remove") }
+            let _ = follow(mira, retry, 409)
             all_feeds(mira, sol, ren, false)?
         }
         provide { sql.sqlite.Open(path, .{}), Application(.{ shared: true }, app_routes(false)) } {

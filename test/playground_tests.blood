@@ -80,6 +80,8 @@ priv fn playground_journey(key: str, postgres: bool = false)
     let forged = Submission { path: stale.path.clone(), fields: stale.fields.replace("remove", "invite") }
     let _ = follow(a, forged, 409)
     assert sql"SELECT COUNT(*) FROM friendships WHERE world=0".scalar<i64>()? == 0
+    let _ = follow(b, write, 403)
+    write = rendered(read_page(b, "/"), "/posts", "", "", "Second note")
     for _ in 0..5 { let _ = follow(b, write) }
     let _ = follow(b, write, 429)
     assert sql"SELECT COUNT(*) FROM posts WHERE world=0".scalar<i64>()? == 7

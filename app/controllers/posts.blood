@@ -23,7 +23,7 @@ priv fn submit(req: http.Request, action: str, visit: Visitor, shared: bool, now
        sql"SELECT COUNT(*) FROM posts WHERE world=0".scalar<i64>()? >= 200 { return play_limit() }
     let ok = match action {
         "posts_create" => publish(viewer, form_value(req, "body") ?? "")?,
-        "friends_change" => friendship(viewer, member_id(req) ?? 0, command)?,
+        "friends_change" => change_friendship(viewer, member_id(req) ?? 0, command)?,
         "session_change" => switch_context(visit, command, vamp_web.positive_id(form_value(req, "who") ?? "") ?? 0)?,
         _ => return http.Response.status(404),
     }
@@ -51,7 +51,7 @@ priv fn posts_show(req: http.Request, action: str, visit: Visitor, shared: bool)
     if id is .Some && posts.is_empty() { return http.Response.status(404) }
     let contacts = circle(viewer)?
     let total = count_visible_posts(viewer)?
-    http.Response.html(200, page(visit, contacts, posts, total, id is .Some, shared, cycle))
+    http.Response.html(200, page(visit, contacts, posts, total, id is .Some, shared, cycle, post_path(id)))
 }
 
 priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> http.Response
@@ -96,6 +96,7 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
 
 priv fn posts_response(req: http.Request, action: str, config: AppConfig) -> http.Response
     needs { sql.Db, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls } {
+    if req.method() != .Post && vamp_live.requested(req.query()) { return live_response(req, action, config) }
     let result = try dispatch_posts(req, action, config)
     let response = match move result {
         .Ok(res) => move res,

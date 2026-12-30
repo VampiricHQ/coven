@@ -11,6 +11,22 @@ priv fn circle(viewer: Viewer) -> Vec<Contact> needs { sql.Db } fails { sql.Erro
         ORDER BY m.id ASC LIMIT 60".query_as<Contact>()?
 }
 
+// Reconnecting after removal and re-acceptance must still invalidate the
+// old friendship's watches. Rotate both active guests in the same write.
+priv fn change_friendship(viewer: Viewer, other: i64, action: str) -> bool
+    needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let who = viewer.member
+    let revoke = viewer.world == 0 && action == "remove" &&
+        sql"SELECT COUNT(*) FROM friendships WHERE world=0 AND accepted=1
+            AND ((low=$who AND high=$other) OR (low=$other AND high=$who))".scalar<i64>()? == 1
+    if !friendship(viewer, other, action)? { return false }
+    if revoke {
+        rotate_shared_proof(who - 1000)?
+        rotate_shared_proof(other - 1000)?
+    }
+    true
+}
+
 /// The caller holds a write transaction. A requester cannot accept their own invitation.
 priv fn friendship(viewer: Viewer, other: i64, action: str) -> bool needs { sql.Db } fails { sql.Error } {
     let world = viewer.world

@@ -36,11 +36,14 @@ priv fn mysql_shared(mut b: MysqlBrowser, key: str)
     let _ = mysql_submit(mut b, rendered(note, "/friends/1002", "action", "invite"))?
     let pending = mysql_request(mut other, "/")?
     assert !pending.contains("Circles at dusk")
+    let _ = mysql_request(mut other, "/posts/42?live=1", "", 404)?
     let accepted = mysql_submit(mut other, rendered(pending, "/friends/1001", "action", "accept"))?
     assert accepted.contains("Circles at dusk")
+    assert mysql_request(mut other, "/posts/42?live=1")?.contains("Circles at dusk")
     let _ = mysql_submit(mut other, rendered(accepted, "/reports/42"))?
     mysql_hide(b.port, key, "Circles at dusk")?
     let _ = mysql_request(mut b, "/posts/42", "", 404)?
+    let _ = mysql_request(mut other, "/posts/42?live=1", "", 404)?
 }
 
 test "A05 MySQL is explicit and its table ledger rejects different checksums offline" {

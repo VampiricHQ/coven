@@ -1,0 +1,39 @@
+namespace coven
+
+// Keep the live document stable between writes. Normal pages still own all
+// forms, so the browser never refreshes an unfinished note or a form proof.
+priv fn live_page(visit: Visitor, posts: [Post], path: str) -> html.Html needs { vamp_web.AssetUrls } {
+    let mode = if visit.shared == 1 { "Shared playground" } else { "Private sandbox" }
+    let section = if path == "/" { "The night feed" } else { "One note" }
+    let name = who_name(identity(visit).member)
+    let css = html.Url.parse_local(vamp_web.stylesheet_url()) ?? return html.Html.empty()
+    let refresh = html.Url.parse_local("$path?live=1") ?? return html.Html.empty()
+    let back = html.Url.parse_local(path) ?? return html.Html.empty()
+    html"""
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>$section · Live · Coven</title>
+            <link rel="stylesheet" href="$css">
+          </head>
+          <body>
+            <header class="mast">
+              <div class="wrap nav">
+                <a class="logo" href="/"><span class="bat" aria-hidden="true"></span>Coven</a>
+                <span class="mode">$mode</span>
+                <a href="$back">Back to normal</a>
+              </div>
+            </header>
+            <main class="wrap" data-vamp-live="connected">
+              <section class="timeline" aria-label="Notes">
+                <h1>$section</h1>
+                <div class="feed-line"><strong>Live · $name</strong><a href="$refresh">Refresh</a></div>
+                ${notes(visit, posts, true)}
+              </section>
+            </main>
+          </body>
+        </html>
+        """
+}

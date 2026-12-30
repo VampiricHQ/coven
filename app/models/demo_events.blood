@@ -1,0 +1,63 @@
+namespace coven
+
+priv fn post_path(id: Option<i64>) -> str {
+    if id is .Some(key) { return "/posts/$key" }
+    "/"
+}
+
+@derive(sql.Row, Copy)
+priv struct LiveFriend { low: i64, high: i64 }
+
+// Bind the cursor to every accepted relationship, even outside the displayed
+// contact and note limits. A removal or block ends both feed and detail reads.
+priv fn live_audience(visit: Visitor, viewer: Viewer, cycle: DemoCycle) -> str needs { sql.Db } fails { sql.Error } {
+    let actor = viewer.member
+    let friends = sql"SELECT low,high FROM friendships WHERE world=${viewer.world}
+        AND accepted=1 AND (low=$actor OR high=$actor) ORDER BY low,high".query_as<LiveFriend>()?
+    let scope = "coven/${visit.id}/${visit.shared}/${viewer.world}/$actor/${cycle.generation}"
+    for friend in friends { scope.push("/${friend.low}-${friend.high}") }
+    scope
+}
+
+priv fn live_posts(req: http.Request, action: str, config: AppConfig)
+    -> http.Response needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls } fails { sql.Error } {
+    if req.method() != .Get { return vamp_live.closed() }
+    let session = vamp_server.session_input(req, config.host, false) ?? return vamp_live.closed()
+    let handle = coven_cookie(session.cookie) ?? return vamp_live.closed()
+    let current = handle ?? return vamp_live.closed()
+    let id: Option<i64> = if action == "posts_show" {
+        .Some(member_id(req) ?? return vamp_live.closed())
+    } else { .None }
+
+    // No registration or renewal on a live URL. Use one committed snapshot
+    // for the session, the audience and the same post query as ordinary GETs.
+    sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            if config.postgres { let _ = sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY".exec()? }
+            let now = std.sys.Clock.wall().ns / 1_000_000_000
+            let visit = load_visit(current, now)? ?? return vamp_live.closed()
+            if visit.shared == 1 && !sharing_open(config.shared)? { return vamp_live.closed() }
+            let viewer = identity(visit)
+            let cycle = demo_cycle(viewer.world)?
+            if cycle.deadline <= now { return vamp_live.closed() }
+            let posts = visible_posts(viewer, id)?
+            if id is .Some && posts.is_empty() { return vamp_live.closed() }
+            let reader = vamp_live.Reader {
+                path: post_path(id), secret: visit.token.clone(), audience: live_audience(visit, viewer, cycle)?,
+            }
+            vamp_live.respond(req.query(), reader, http.Response.html(200, live_page(visit, posts, reader.path)))
+        }
+    })?
+}
+
+priv fn live_response(req: http.Request, action: str, config: AppConfig)
+    -> http.Response needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls } {
+    let result = try live_posts(req, action, config)
+    match move result {
+        .Ok(response) => move response,
+        .Err(reason) => match reason {
+            .Busy | .Timeout | .Connection => vamp_live.retry(),
+            _ => vamp_live.closed(),
+        },
+    }
+}

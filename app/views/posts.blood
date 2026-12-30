@@ -129,10 +129,10 @@ priv fn compose(visit: Visitor) -> html.Html {
         """
 }
 
-priv fn notes(visit: Visitor, posts: [Post]) -> html.Html {
+priv fn notes(visit: Visitor, posts: [Post], read_only: bool = false) -> html.Html {
     let cards: Vec<html.Html> = []
     for post in posts {
-        let report = if visit.shared == 1 && post.author != identity(visit).member {
+        let report = if !read_only && visit.shared == 1 && post.author != identity(visit).member {
             html"""
                 <form method="post" action="/reports/${post.id}">
                   ${proof(visit)}<button type="submit" class="quiet">Report note</button>
@@ -156,7 +156,13 @@ priv fn notes(visit: Visitor, posts: [Post]) -> html.Html {
     html.Html.concat(cards)
 }
 
-priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, detail: bool, shared: bool, cycle: DemoCycle) -> html.Html
+priv fn watch_link(path: str) -> html.Html {
+    if path.is_empty() { return html.Html.empty() }
+    let url = html.Url.parse_local("$path?live=1") ?? return html.Html.empty()
+    html"<a href=\"$url\">Watch live</a>"
+}
+
+priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, detail: bool, shared: bool, cycle: DemoCycle, watch: str = "") -> html.Html
     needs { vamp_web.AssetUrls } {
     let mode = if visit.shared == 1 { "Shared playground" } else { "Private sandbox" }
     let section = if detail { "One note" } else { "The night feed" }
@@ -191,7 +197,7 @@ priv fn page(visit: Visitor, contacts: [Contact], posts: [Post], total: i64, det
                 <div class="columns">
                     <section class="timeline" aria-label="Notes">
                         $writing
-                        <div class="feed-line"><strong>$count</strong><a href="/">$action</a></div>
+                        <div class="feed-line"><strong>$count</strong>${watch_link(watch)}<a href="/">$action</a></div>
                         ${notes(visit, posts)}
                     </section>
                     <aside>

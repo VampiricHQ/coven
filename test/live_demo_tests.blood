@@ -1,0 +1,194 @@
+namespace coven
+
+priv fn live_closed(cookie: str, path: str) needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path, cookie)
+    assert response.status == 404
+    for header in ["Set-Cookie", "Location", "Refresh", "X-Vamp-Event"] {
+        assert response.header(header) is .None
+    }
+    assert !html_body(response).contains("Meet at moonrise")
+}
+
+test "D04 live requests never register a visitor or renew an expired cookie" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let _ = sql.migrate(migrations())?
+        live_closed("", "/?live=1")
+        live_closed("", "/posts/42?watch=stale")
+        assert sql"SELECT COUNT(*) FROM visitors".scalar<i64>()? == 0
+        let a = visit_home()
+        assert html_body(http.call(.Get, "/", a.cookie)).contains("href=\"/?live=1\"")
+        std.sys.Clock.Test.advance(std.time.seconds(7200))
+        live_closed(a.cookie, "/?live=1")
+        assert sql"SELECT COUNT(*) FROM visitors WHERE deadline>${EPOCH + 7200}".scalar<i64>()? == 0
+    }
+}
+
+priv fn snapshot(visitor: Browser, path: str) -> (str, str) needs { http.App, std.r#test.Asserts } {
+    let page = http.call(.Get, path, visitor.cookie)
+    assert page.status == 200
+    let body = html_body(page)
+    assert body.contains("data-vamp-live=\"connected\"")
+    assert body.contains(">Refresh</a>") && body.contains(">Back to normal</a>")
+    assert !body.contains("<form") && !body.contains("<script") && !body.contains(visitor.token)
+    assert page.header("Cache-Control") == .Some("private, no-store")
+    assert page.header("Set-Cookie") is .None && page.header("X-Vamp-Event") is .None
+    let watch = (page.header("Refresh") ?? "").strip_prefix("2;url=") ?? ""
+    assert watch.contains("?watch=") && !watch.contains(visitor.token)
+    (body, watch.clone())
+}
+
+priv fn changed(visitor: Browser, watch: str) -> str needs { http.App, std.r#test.Asserts } {
+    let event = http.call(.Get, watch, visitor.cookie)
+    assert event.status == 303 && event.header("X-Vamp-Event") == .Some("refresh")
+    assert event.body.as_bytes().is_empty() && event.header("Refresh") is .None
+    let next = event.header("Location") ?? ""
+    assert next.starts_with("/?live=") && next != "/?live=1"
+    next
+}
+
+test "D04 live private reads stay within one visitor, character and generation" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let _ = sql.migrate(migrations())?
+        let a = visit_home()
+        let b = visit_home()
+        assert html_body(http.call(.Get, "/posts/42", a.cookie)).contains("href=\"/posts/42?live=1\"")
+        let (first, watch) = snapshot(a, "/posts/42?live=1")
+        assert first.contains("Meet at moonrise") && watch.starts_with("/posts/42?watch=")
+        live_closed(b.cookie, watch)
+        let (_, other) = snapshot(b, "/?live=1")
+        let _ = browser_post(mut a, "/posts", "body=Private")
+        let (unchanged, same) = snapshot(b, other)
+        assert !unchanged.contains(">Private</p>") && same == other
+        let _ = browser_post(mut a, "/session", "action=character&who=22")
+        live_closed(a.cookie, watch)
+        live_closed(a.cookie, "/posts/42?live=1")
+        live_closed(a.cookie, "/posts/88?live=1")
+        let (empty, _) = snapshot(a, "/?live=1")
+        assert !empty.contains("Meet at moonrise")
+        let _ = browser_post(mut a, "/session", "action=reset")
+        let (_, before) = snapshot(a, "/?live=1")
+        let _ = browser_post(mut a, "/session", "action=reset")
+        live_closed(a.cookie, before)
+        let (_, current) = snapshot(a, "/?live=1")
+        std.sys.Clock.Test.advance(std.time.seconds(3600))
+        live_closed(a.cookie, current)
+        assert http.call(.Get, "/", a.cookie).status == 200
+        live_closed(a.cookie, current)
+    }
+}
+
+priv fn live_friends(postgres: bool = false) needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations(postgres))?
+    let a = visit_home()
+    let b = visit_home()
+    let c = visit_home()
+    let (_, sandbox) = snapshot(b, "/?live=1")
+    let _ = browser_post(mut a, "/session", "action=join")
+    let _ = browser_post(mut b, "/session", "action=join")
+    let _ = browser_post(mut c, "/session", "action=join")
+    live_closed(b.cookie, sandbox)
+    let _ = browser_post(mut a, "/friends/1002", "action=invite")
+    let (_, stranger) = snapshot(c, "/?live=1")
+    let _ = browser_post(mut b, "/friends/1001", "action=accept")
+    let (_, friends) = snapshot(b, "/?live=1")
+    let rollback = try sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            let _ = publish(.{ world: 0, member: 1001 }, "Rolled back")?
+            fail sql.Error.Transaction
+        }
+    })
+    assert rollback is .Err(.Transaction)
+    let (unchanged, same) = snapshot(b, friends)
+    assert same == friends && !unchanged.contains("Rolled back")
+    let _ = browser_post(mut a, "/posts", "body=%3Cb%3ENight%3C%2Fb%3E")
+    let resume = changed(b, friends)
+    let _ = browser_post(mut a, "/posts", "body=Another+note")
+    let (current, watch) = snapshot(b, resume)
+    assert current.count("&lt;b&gt;Night&lt;/b&gt;") == 1 && current.count("Another note") == 1
+    let (_, idle) = snapshot(b, watch)
+    assert idle == watch
+    let (direct, detail) = snapshot(b, "/posts/42?live=1")
+    assert direct.contains("&lt;b&gt;Night&lt;/b&gt;") && !direct.contains("Another note")
+    let (unrelated, again) = snapshot(c, stranger)
+    assert again == stranger && !unrelated.contains("Night")
+    live_closed(c.cookie, "/posts/42?live=1")
+    live_closed(c.cookie, detail)
+    let _ = browser_post(mut a, "/posts", "body=Last+note")
+    let stale = changed(b, watch)
+    let (_, author) = snapshot(a, "/?live=1")
+    let _ = browser_post(mut a, "/friends/1002", "action=remove")
+    for path in [watch.clone(), stale.clone(), detail.clone(), "/posts/42?live=1"] { live_closed(b.cookie, path) }
+    let (after, _) = snapshot(b, "/?live=1")
+    assert !after.contains("Another note")
+    // Offline readers can miss the removal entirely. Re-accepting the
+    // same invitation must not bring the old watch or redirect back to life.
+    let _ = browser_post(mut a, "/friends/1002", "action=invite")
+    b.token = form_token(http.call(.Get, "/", b.cookie))
+    let _ = browser_post(mut b, "/friends/1001", "action=accept")
+    for path in [watch, stale, detail] { live_closed(b.cookie, path) }
+    live_closed(a.cookie, author)
+    let (_, untouched) = snapshot(c, stranger)
+    assert untouched == stranger
+    let (restored, left) = snapshot(b, "/?live=1")
+    assert restored.contains("Another note")
+    let _ = browser_post(mut b, "/session", "action=leave")
+    live_closed(b.cookie, left)
+    let _ = browser_post(mut b, "/session", "action=join")
+    live_closed(b.cookie, left)
+}
+
+test "D04 committed notes refresh only accepted friends on SQLite and Hemocortex" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("live.hcx")?
+        provide { sql.sqlite.Memory, Application(.{ shared: true }, app_routes(false)) } {
+            live_friends()?
+        }
+        provide { vamp_hemocortex.Open(path), Application(.{ shared: true }, app_routes(false)) } {
+            live_friends()?
+        }
+    }
+}
+
+test "D04 pause, blocks and a shared reset close stale feeds and direct links" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let _ = sql.migrate(migrations())?
+        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let config = AppConfig { shared: true, moderator_digest: operator_digest(key) }
+        provide { Application(config, app_routes(false)) } {
+            let a = visit_home()
+            let b = visit_home()
+            let _ = browser_post(mut a, "/session", "action=join")
+            let _ = browser_post(mut b, "/session", "action=join")
+            let _ = browser_post(mut a, "/friends/1002", "action=invite")
+            let _ = browser_post(mut b, "/friends/1001", "action=accept")
+            let _ = browser_post(mut a, "/posts", "body=Our+note")
+            let (_, private_view) = snapshot(b, "/posts/42?live=1")
+            let private_reader = visit_home()
+            let (_, personal) = snapshot(private_reader, "/?live=1")
+            let _ = review(key, "action=pause", 204)
+            live_closed(b.cookie, private_view)
+            live_closed(b.cookie, "/?live=1")
+            let _ = review(key, "action=resume", 204)
+            live_closed(b.cookie, private_view)
+            let (_, same) = snapshot(private_reader, personal)
+            assert same == personal
+            a.token = form_token(http.call(.Get, "/", a.cookie))
+            b.token = form_token(http.call(.Get, "/", b.cookie))
+            let (_, feed) = snapshot(b, "/?live=1")
+            let _ = browser_post(mut a, "/friends/1002", "action=block")
+            live_closed(b.cookie, feed)
+            live_closed(b.cookie, "/posts/42?live=1")
+            let (_, before) = snapshot(b, "/?live=1")
+            std.sys.Clock.Test.advance(std.time.seconds(1800))
+            live_closed(b.cookie, before)
+            assert http.call(.Get, "/", b.cookie).status == 200
+            live_closed(b.cookie, before)
+        }
+    }
+}

@@ -120,6 +120,10 @@ priv fn dispatch_posts(${end.after}"
             }
         },
         "app/controllers/posts.blood" => {
+            // Only the app serves live views. The trial must use its fixture
+            // projections and expose identical links to the MongoDB trial.
+            code = swap_once(code, "cycle, post_path(id)", "cycle")?
+            code = swap_once(code, "return live_response(req, action, config)", "return http.Response.status(404)")?
             code = swap_once(code, "let posts = visible_posts(viewer, id)?", "let edges = trial_edges(viewer)?
     let (posts, total) = trial_feed(viewer, edges, id, trial_before(req))?")?
             code = swap_once(code, "let contacts = circle(viewer)?", "let contacts = trial_circle(viewer, edges, trial_target(req))?")?

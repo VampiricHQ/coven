@@ -104,10 +104,16 @@ priv fn rollover_shared(now: i64) needs { sql.Db, std.sys.Random } fails { sql.E
     let stale = sql"SELECT m.id FROM members m LEFT JOIN visitors v ON m.id=v.id+1000
         WHERE m.world=0 AND m.id>1000 AND (v.id IS NULL OR v.deadline<=$now)".query_as<VisitorId>()?
     for guest in stale { let _ = sql"DELETE FROM members WHERE world=0 AND id=${guest.id}".exec()? }
-    let shared = sql"SELECT id FROM visitors WHERE shared=1".query_as<VisitorId>()?
-    for row in shared {
-        let proof = nonce()?
-        let _ = sql"UPDATE visitors SET token=$proof WHERE id=${row.id}".exec()?
-    }
+    rotate_shared_proofs()?
     install_cycle(0, now + 1800)?
+}
+
+priv fn rotate_shared_proof(id: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let proof = nonce()?
+    let _ = sql"UPDATE visitors SET token=$proof WHERE id=$id AND shared=1".exec()?
+}
+
+priv fn rotate_shared_proofs() needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let shared = sql"SELECT id FROM visitors WHERE shared=1".query_as<VisitorId>()?
+    for row in shared { rotate_shared_proof(row.id)? }
 }
