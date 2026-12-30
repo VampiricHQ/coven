@@ -10,12 +10,59 @@ priv fn swap_once(text: str, before: str, after: str) -> str fails { std.sys.IoE
 priv fn overlay(name: str, raw: str) -> str fails { std.sys.IoError } {
     let code = raw.clone()
     match name {
+        "mongodb/http/main.blood" => {
+            code = code.replace("\"coven_http\"", "\"coven_benchmark\"")
+            code = swap_once(code, "if args.len() == 4 && args[0] == \"db\"",
+                "if !args.is_empty() && args[0] == \"bench-import\" {
+        if bench_import(args, |target: str, text: str, n: u64| -> std.bytes.Bytes {
+            mongo_import(target, text, n)?
+        })? != 0 { fail vamp_mongodb.Error.Configuration }
+        return
+    }
+    if args.len() == 3 && args[0] == \"bench-export\" && args[1] == \"--database\" {
+        std.sys.Stdio.write_out_no_sigpipe(mongo_export(args[2])?)?
+        return
+    }
+    if args.len() == 4 && args[0] == \"db\" && args[1] == \"prepare\"")?
+            code = swap_once(code, "coven_mongo.ready()?", "coven_mongo.trial_ready()?")?
+        },
+        "mongodb/http/controllers.blood" => {
+            code = swap_once(code, "coven_mongo.feed(current, id)?", "coven_mongo.trial_feed(current, id, trial_before(req))?")?
+            code = swap_once(code, "coven_mongo.contacts(current)?", "coven_mongo.trial_contacts(current, trial_target(req))?")?
+            code = swap_once(code, "if visit.refresh <= now { coven_mongo.reset(mut visit, nonce()?, now)? }",
+                "if visit.world != 1 || visit.refresh <= now { return http.Response.status(403) }")?
+            let start = code.split_once("    if req.method() == .Post { return http.Response.status(403) }") ?? fail std.sys.io(.Invalid, name)
+            let end = start.after.split_once("priv fn dispatch_posts(") ?? fail std.sys.io(.Invalid, name)
+            code = "${start.before}    http.Response.status(403)
+}
+
+priv fn dispatch_posts(${end.after}"
+            code = swap_once(code, "priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig)",
+                "priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig, calls: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>)")?
+            code = swap_once(code, "provide { vamp_mongodb.Checkout(true) } {", "provide { vamp_mongodb.Checkout(true), TrialCalls(calls, elapsed) } {")?
+            code = swap_once(code, "dispatch_posts(req, action, config) ?? http.Response.status(503)", "trial_timed(req, action, config)")?
+        },
+        "mongodb/app/models/visits.blood" => {
+            code = swap_once(code, "Session.index(\"visitors\", \"world\", [.{field: \"world\"}], true)",
+                "Session.index(\"visitors\", \"world\", [.{field: \"world\"}], false)")?
+            code = swap_once(code, "key: \"action-$${visit.revision}\"",
+                "key: \"action-$${visit.member}-$${visit.generation}-$${visit.revision}\"")?
+        },
+        "mongodb/app/models/mongo_store.blood" => {
+            code = swap_once(code, "priv struct Member { world: i64, id: i64, name: str }",
+                "priv struct Member { world: i64, id: i64, name: str, age: i64 = 0 }")?
+            code = swap_once(code, "priv fn page(viewer: Viewer, id: Option<i64>)",
+                "priv fn page(viewer: Viewer, id: Option<i64>, before: Option<i64> = .None)")?
+            code = swap_once(code, "if feed.posts.len() < 50 {",
+                "if feed.posts.len() < 50 && (id is .Some || post.id < (before ?? std.i64.MAX)) {")?
+        },
         "main.blood" => {
             code = swap_once(code, "let args = std.os.args()", "let args = std.os.args()
-    if args.is_empty() || !(args[0] == \"server\" || args[0] == \"bench-import\" ||
+    if args.is_empty() || !(args[0] == \"server\" || args[0] == \"bench-import\" || args[0] == \"bench-export\" ||
         (args.len() > 1 && args[0] == \"db\" && args[1] == \"prepare\")) { return 2 }")?
             code = swap_once(code, "if RELEASE_BUILD && options.editor", "if options.editor")?
-            code = swap_once(code, "let options = try {", "if args.len() > 0 && args[0] == \"bench-import\" { return bench_import(args)? }
+            code = swap_once(code, "let options = try {", "if args.len() > 0 && args[0] == \"bench-import\" { return bench_import(args, |path: str, data: str, n: u64| -> std.bytes.Bytes { trial_open(path, data, n)? }) ?? return report(1, \"import failed\")? }
+    if args.len() > 0 && args[0] == \"bench-export\" { return bench_export(args)? }
     let options = try {")?
             code = swap_once(code, "config.shared = std.sys.Env.var(\"COVEN_SHARED\") == .Some(\"1\") && !config.moderator_digest.is_empty()", "config.shared = false")?
             code = swap_once(code, "config.moderator_digest = operator_digest(std.sys.Env.var(\"COVEN_MODERATOR\") ?? \"\")", "")?
@@ -31,6 +78,32 @@ priv fn overlay(name: str, raw: str) -> str fails { std.sys.IoError } {
              CREATE TABLE posts (")?
         },
         "db/migrations.blood" => code = swap_once(code, "if action == .Seed || action == .Prepare {", "if action == .Seed {")?,
+        "clients/mysql/main.blood" => {
+            code = swap_once(code, "let path = target(args) ?? return coven.run(args)?", "let path = target(args) ?? return 2")?
+            code = swap_once(code, "coven.mysql_run(args)?", "coven.trial_mysql(args)?")?
+        },
+        "db/mysql_ledger.blood" => {
+            code = swap_once(code, "mysql_steps().len() && mysql_cast_ready()?", "mysql_steps().len()")?
+            code = swap_once(code, "mysql_seed()?\n    steps.len() - done", "steps.len() - done")?
+        },
+        "db/mysql_migrations.blood" => {
+            code = swap_once(code, "`name` varchar(64)", "`age` bigint NOT NULL,
+  `created_s` bigint NOT NULL,
+  `name` varchar(64)")?
+            code = swap_once(code, "`accepted` bigint", "`fixture_id` bigint DEFAULT NULL,
+  `created_s` bigint DEFAULT NULL,
+  `accepted` bigint")?
+            code = swap_once(code, "`body` varchar(500)", "`created_s` bigint DEFAULT NULL,
+  `body` varchar(500)")?
+            code = swap_once(code, "\n    ]\n}", "
+        sql.Migration { version: 10, name: \"post_heads\", up: \"CREATE TABLE `post_heads` (
+  `world` bigint NOT NULL,
+  `last_id` bigint NOT NULL,
+  PRIMARY KEY (`world`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs\" },
+    ]
+}")?
+        },
         "app/models/circle.blood" => code = swap_once(code, "world: visit.id, member: visit.member", "world: 1, member: visit.member")?,
         "app/views/posts.blood" => {
             code = swap_once(code, "Guest $${id - 1000}", "Member$$id")?
@@ -48,7 +121,7 @@ priv fn overlay(name: str, raw: str) -> str fails { std.sys.IoError } {
         },
         "app/controllers/posts.blood" => {
             code = swap_once(code, "let posts = visible_posts(viewer, id)?", "let edges = trial_edges(viewer)?
-    let (posts, total) = trial_feed(viewer, edges, id)?")?
+    let (posts, total) = trial_feed(viewer, edges, id, trial_before(req))?")?
             code = swap_once(code, "let contacts = circle(viewer)?", "let contacts = trial_circle(viewer, edges, trial_target(req))?")?
             code = swap_once(code, "let total = count_visible_posts(viewer)?", "")?
             code = swap_once(code, "let now = std.sys.Clock.wall()", "if handle is .None { return http.Response.status(403) }
@@ -89,21 +162,52 @@ priv fn stage(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
+priv fn stage_mongo(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in ["main.blood", "package.blood", "package.lock", "workspace.blood", "controllers.blood", "version.blood"] {
+        source("mongodb/http/$name", "$dir/$name")?
+    }
+    for name in ["app/views/posts.blood", "app/models/circle.blood", "config/app.blood",
+                 "app/controllers/post_inputs.blood", "config/dispatch.blood", "config/environments/runtime.blood",
+                 "test/browser_tests.blood", "benchmark/common.blood"] {
+        source(name, "$dir/$name")?
+    }
+    source("mongodb/package.blood", "$dir/model/package.blood")?
+    source("benchmark/mongo/trial.blood", "$dir/model/trial.blood")?
+    for name in ["commands.blood", "timing.blood", "trial_tests.blood"] {
+        source("benchmark/mongo/$name", "$dir/$name")?
+    }
+    for (folder, dest) in [("vendor/vamp_web", "vendor/vamp_web"), ("vendor/vamp_server", "vendor/vamp_server"),
+        ("mongodb/vendor/vamp_mongodb", "vendor/vamp_mongodb"), ("mongodb/app/models", "model/app/models"),
+        ("mongodb/db", "model/db")] {
+        for item in std.sys.Fs.list(folder)? {
+            if item.kind == .File && item.name.ends_with(".blood") && item.name != "workspace.blood" {
+                source("$folder/${item.name}", "$dir/$dest/${item.name}")?
+            }
+        }
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random }
     fails { std.sys.IoError, std.os.Errno } {
     let args = std.os.args()
     let command = std.sys.command("blood")
     let root = std.sys.Fs.resolve(".")?
-    if args == ["--test"] { command.args = ["test", "--frozen", "--engine", "native", "benchmark/import_tests.blood"] }
+    let mongo = !args.is_empty() && args[0] == "--mongo"
+    if args == ["--mongo", "--check"] { command.args = ["check", "--frozen"] }
+    else if args == ["--mongo", "--lint"] { command.args = ["lint", "--frozen"] }
+    else if args == ["--mongo", "--test"] { command.args = ["test", "--frozen", "--engine", "native", "trial_tests.blood"] }
+    else if args == ["--mongo"] { command.args = ["build", "coven.main", "--frozen", "--release", "-o", "$root/tmp/bench_mongo"] }
+    else if args == ["--test"] { command.args = ["test", "--frozen", "--engine", "native", "benchmark/import_tests.blood"] }
     else if args == ["--check"] { command.args = ["check", "--frozen"] }
     else if args == ["--lint"] { command.args = ["lint", "--frozen"] }
     else if args == ["--release"] { command.args = ["build", "coven.main", "--frozen", "--release", "-o", "$root/tmp/bench_app"] }
+    else if args == ["--mysql"] { command.args = ["build", "mysql_demo.main", "--frozen", "--release", "-o", "$root/tmp/bench_mysql"] }
     else { return 2 }
     std.sys.Fs.make_dir_all("$root/tmp")?
     let dir = "$root/tmp/trial-${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
     std.sys.Fs.create_dir_mode(dir, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
-    stage(dir)?
+    if mongo { stage_mongo(dir)? } else { stage(dir)? }
     command.cwd = dir.clone()
     command.stdout = .Inherit
     command.stderr = .Inherit
@@ -117,4 +221,18 @@ test "the worker edit applies only to its staged source and refuses source drift
     assert overlay("config/routes.blood", dispatch)? == dispatch
     assert (try overlay("config/workers.blood", "another_action()")) is .Err(_)
     assert (try overlay("config/workers.blood", "$dispatch\n$dispatch")) is .Err(_)
+}
+
+test "only the staged MySQL binary can open an explicit benchmark socket" {
+    let source = "let path = target(args) ?? return coven.run(args)?\ncoven.mysql_run(args)?"
+    let result = overlay("clients/mysql/main.blood", source)?
+    assert !result.contains("coven.run(args)")
+    assert result.contains("coven.trial_mysql(args)")
+}
+
+test "MongoDB benchmark build is separate from the private demo" {
+    let model = "vamp_mongodb.Session.index(\"visitors\", \"world\", [.{field: \"world\"}], true)?\nkey: \"action-$${visit.revision}\""
+    let patched = overlay("mongodb/app/models/visits.blood", model)?
+    assert patched.contains("[.{field: \"world\"}], false)")
+    assert patched.contains("action-$${visit.member}-$${visit.generation}-$${visit.revision}")
 }

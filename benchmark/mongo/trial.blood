@@ -1,0 +1,127 @@
+namespace coven_mongo
+
+// The benchmark has a dedicated database and shares one world across lanes.
+// Only the final import step makes this state visible to the HTTP process.
+pub fn trial_ready() -> bool needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    ready()? && vamp_mongodb.Session.get("schema", "loaded")? is .Some
+}
+
+pub fn trial_feed(visit: Visit, id: Option<i64>, before: Option<i64>)
+    -> Feed needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    page(.{world: visit.world, member: visit.member}, id, before)?
+}
+
+pub fn trial_contacts(visit: Visit, target: i64) -> Vec<Contact>
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let who = visit.member
+    let requested = if target > 0 { "\"$$eq\":$target," } else { "" }
+    let filter = json("{\"value.world\":1,\"value.id\":{$requested\"$$ne\":$who}}")?
+    let scope = json("{\"value.world\":1,\"$$or\":[{\"value.low\":$who},{\"value.high\":$who}]}")?
+    let out = Vec.new<Contact>()
+    for member in rows<Member>("members", filter, [.{field: "id"}], 0, 60)? {
+        out.push(Contact { id: member.id, name: member.name.clone(), requester: 0, accepted: false })
+    }
+    let offset = 0u64
+    loop {
+        let edges = rows<Friendship>("friendships", scope, [.{field: "low"}, .{field: "high"}], offset, 100)?
+        for edge in edges {
+            let other = if edge.low == who { edge.high } else { edge.low }
+            for i in 0u64..out.len() {
+                if out[i].id == other {
+                    out[i].requester = edge.requester
+                    out[i].accepted = edge.accepted
+                    break
+                }
+            }
+        }
+        if edges.len() < 100 { break }
+        offset += 100
+    }
+    move out
+}
+
+// The caller checks the whole input digest before passing any records.
+pub fn trial_insert(lines: [str], names: [str]) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    for line in lines {
+        let fields = line.split(",")
+        if fields.len() != 7 { fail .Document }
+        let id = std.num.parse_i64(fields[1]) ?? fail vamp_mongodb.Error.Document
+        let actor = std.num.parse_i64(fields[2]) ?? fail vamp_mongodb.Error.Document
+        if fields[0] == "member" {
+            let age = std.num.parse_i64(fields[6]) ?? fail vamp_mongodb.Error.Document
+            let member = Member { world: 1, id, age, name: fields[5].clone() }
+            vamp_mongodb.Session.insert("members", "1:$id", value(member)?)?
+        } else if fields[0] == "friendship" {
+            let other = std.num.parse_i64(fields[3]) ?? fail vamp_mongodb.Error.Document
+            let low = std.num.min(actor, other)
+            let high = std.num.max(actor, other)
+            let edge = Friendship { world: 1, low, high, requester: actor, accepted: fields[5] == "accepted" }
+            vamp_mongodb.Session.insert("friendships", "1:$low:$high", value(edge)?)?
+        } else if fields[0] == "post" {
+            if actor <= 0 || actor.to_u64() >= names.len() { fail .Document }
+            let post = Post { world: 1, id, author: actor, name: names[actor.to_u64()].clone(), body: fields[5].clone() }
+            vamp_mongodb.Session.insert("posts", "1:$id", value(post)?)?
+        } else { fail .Document }
+    }
+}
+
+pub fn trial_lane(actor: i64, lane: i64, handle: str, token: str, deadline: i64)
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let visit = Visit { world: 1, handle: handle.clone(), token: token.clone(), member: actor,
+                        deadline, refresh: deadline, generation: lane + 1, revision: 0 }
+    vamp_mongodb.Session.insert("visitors", handle, value(visit)?)?
+}
+
+@derive(std.Json)
+priv struct TrialRecord { entity: str, id: i64, actor: i64, target: i64, value: str, detail: str }
+
+priv fn emit(mut out: std.bytes.Bytes, row: TrialRecord) {
+    out.push_str(std.json.encode(row))
+    out.push_byte(10)
+}
+
+// Read all worlds and reject cross-world contamination instead of filtering
+// the evidence. Page through deterministic natural keys in the same snapshot.
+pub fn trial_snapshot() -> str needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if !trial_ready()? { fail .Configuration }
+    let out = std.bytes.Bytes.new()
+    let all = json("{}")?
+    let order: Vec<vamp_mongodb.Order> = [.{field: "world"}, .{field: "id"}]
+    let offset = 0u64
+    loop {
+        let members = rows<Member>("members", all, order, offset, 100)?
+        for member in members {
+            if member.world != 1 { fail .Document }
+            emit(mut out, TrialRecord { entity: "member", id: member.id, actor: 0, target: 0,
+                                        value: member.name.clone(), detail: "${member.age}" })
+        }
+        if members.len() < 100 { break }
+        offset += 100
+    }
+    offset = 0
+    loop {
+        let edges = rows<Friendship>("friendships", all, [.{field: "world"}, .{field: "low"}, .{field: "high"}], offset, 100)?
+        for edge in edges {
+            if edge.world != 1 || edge.low >= edge.high || (edge.requester != edge.low && edge.requester != edge.high) {
+                fail .Document
+            }
+            let target = if edge.requester == edge.low { edge.high } else { edge.low }
+            let state = if edge.accepted { "accepted" } else { "pending" }
+            emit(mut out, TrialRecord { entity: "friendship", id: 0, actor: edge.requester, target, value: state, detail: "" })
+        }
+        if edges.len() < 100 { break }
+        offset += 100
+    }
+    offset = 0
+    loop {
+        let posts = rows<Post>("posts", all, order, offset, 100)?
+        for post in posts {
+            if post.world != 1 { fail .Document }
+            emit(mut out, TrialRecord { entity: "post", id: post.id, actor: post.author,
+                                        target: 0, value: post.body.clone(), detail: "friends" })
+        }
+        if posts.len() < 100 { break }
+        offset += 100
+    }
+    out.into_str_lossy()
+}

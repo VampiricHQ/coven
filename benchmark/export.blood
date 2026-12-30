@@ -1,0 +1,88 @@
+namespace coven
+
+@derive(sql.Row)
+priv struct ExportMember { id: i64, name: str, age: i64 }
+
+@derive(sql.Row)
+priv struct ExportEdge { low: i64, high: i64, requester: i64, accepted: i64 }
+
+priv fn trial_rows() -> str needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT COUNT(*) FROM post_heads".scalar<i64>()? != 1 ||
+       sql"SELECT COUNT(*) FROM demo_cycles WHERE slot=1".scalar<i64>()? != 1 ||
+       sql"SELECT COUNT(*) FROM members WHERE world<>1 OR id<=0".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM friendships WHERE world<>1".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM posts WHERE world<>1 OR id<=0".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM play_blocks".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM play_reports".scalar<i64>()? != 0 { fail .Usage }
+    let out = std.bytes.Bytes.new()
+    let after = 0i64
+    loop {
+        let chunk = sql"SELECT id,name,age FROM members WHERE id>$after ORDER BY id LIMIT 1024".query_as<ExportMember>()?
+        if chunk.is_empty() { break }
+        for member in chunk {
+            after = member.id
+            record(mut out, TrialRecord { entity: "member", id: member.id, actor: 0, target: 0,
+                                         value: member.name.clone(), detail: "${member.age}" })
+        }
+    }
+    let low = 0i64
+    let high = 0i64
+    loop {
+        let chunk = sql"SELECT low,high,requester,accepted FROM friendships
+            WHERE low>$low OR (low=$low AND high>$high) ORDER BY low,high LIMIT 1024".query_as<ExportEdge>()?
+        if chunk.is_empty() { break }
+        for edge in chunk {
+            low = edge.low
+            high = edge.high
+            let target = if edge.requester == low { high } else { low }
+            let value = match edge.accepted { 1 => "accepted", 0 => "pending", _ => fail sql.Error.Decode }
+            record(mut out, TrialRecord { entity: "friendship", id: 0, actor: edge.requester, target, value, detail: "" })
+        }
+    }
+    after = 0
+    loop {
+        let chunk = sql"SELECT id,author,body FROM posts WHERE id>$after ORDER BY id LIMIT 1024".query_as<TrialNote>()?
+        if chunk.is_empty() { break }
+        for post in chunk {
+            after = post.id
+            record(mut out, TrialRecord { entity: "post", id: post.id, actor: post.author,
+                                         target: 0, value: post.body.clone(), detail: "friends" })
+        }
+    }
+    if sql"SELECT last_id FROM post_heads WHERE world=1".scalar<i64>()? != after { fail .Decode }
+    out.into_str_lossy()
+}
+
+priv fn trial_snapshot(postgres: bool) -> str needs { sql.Db } fails { sql.Error } {
+    if !schema_ready(postgres)? { fail .Usage }
+    sql.tx(|mut tx: sql.Tx| -> str {
+        provide { sql.InTx(tx.id()) } {
+            if postgres { let _ = sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY".exec()? }
+            trial_rows()?
+        }
+    })?
+}
+
+priv fn trial_reopen(target: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns }
+    fails { sql.Error } {
+    let _ = boot_options(["db","status","--database",target.clone()]) ?? fail sql.Error.Usage
+    if target.starts_with("pg:") {
+        let pool = pg_config(target)?
+        provide { sql.pg.Open(pool) } { return trial_snapshot(true)? }
+    }
+    if !vamp_hemocortex.remote(target) && !(std.sys.Fs.exists(target) ?? false) { fail .Usage }
+    if vamp_hemocortex.selected(target) {
+        provide { vamp_hemocortex.Open(target) } { return trial_snapshot(false)? }
+    }
+    provide { sql.sqlite.Open(target, .{}) } { trial_snapshot(false)? }
+}
+
+priv fn bench_export(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll,
+            std.sys.TlsRoots, std.sys.Dns } fails { std.sys.IoError } {
+    if args.len() != 3 || args[1] != "--database" { return report(2, "bench-export --database TARGET")? }
+    let text = trial_reopen(args[2]) ?? return report(1, "cannot reopen trial for export")?
+    std.sys.Stdio.write_out_no_sigpipe(text)?
+    0
+}

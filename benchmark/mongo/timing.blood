@@ -1,0 +1,54 @@
+namespace coven
+
+priv fn count_call(calls: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>, start: u64)
+    needs { std.sys.Clock } {
+    let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+    let _ = calls.fetch_add(1, .SeqCst)
+}
+
+// The model works against the existing session layer. Wrap only the database
+// operations, so URL parsing, template rendering and token checks stay outside.
+priv layer TrialCalls(calls: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>): vamp_mongodb.Session
+    needs { vamp_mongodb.Session, std.sys.Clock } {
+    fn get(name: str, key: str) -> Option<str> fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer count_call(calls, elapsed, start)
+        vamp_mongodb.Session.get(name, key)?
+    }
+    fn put(name: str, key: str, value: std.json.Value) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer count_call(calls, elapsed, start)
+        vamp_mongodb.Session.put(name, key, value)?
+    }
+    fn insert(name: str, key: str, value: std.json.Value) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer count_call(calls, elapsed, start)
+        vamp_mongodb.Session.insert(name, key, value)?
+    }
+    fn delete(name: str, key: str) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer count_call(calls, elapsed, start)
+        vamp_mongodb.Session.delete(name, key)?
+    }
+    fn find(name: str, filter: std.json.Value, order: [vamp_mongodb.Order], skip: u64, limit: u64) -> Vec<str>
+        fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer count_call(calls, elapsed, start)
+        vamp_mongodb.Session.find(name, filter, order, skip, limit)?
+    }
+    fn commit() fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer count_call(calls, elapsed, start)
+        vamp_mongodb.Session.commit()?
+    }
+    ..
+}
+
+priv fn trial_timed(req: http.Request, action: str, config: AppConfig) -> http.Response
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls } {
+    let calls = std.sync.Atomic.new<u64>(0)
+    let elapsed = std.sync.Atomic.new<u64>(0)
+    let response = dispatch_posts(req, action, config, calls, elapsed) ?? http.Response.status(503)
+    response.with_header("X-Bench-Calls", "${calls.load(.SeqCst)}")
+        .with_header("X-Bench-Ns", "${elapsed.load(.SeqCst)}")
+}

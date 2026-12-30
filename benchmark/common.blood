@@ -1,0 +1,53 @@
+namespace coven
+
+// Frozen v3 inputs only. The checked Coven CSV has no quotes, embedded LF or
+// embedded comma. Reject changes before interpreting any field or opening a DB.
+priv fn trial_scale(bytes: [u8]) -> u64 fails { sql.Error } {
+    match std.enc.hex_str(std.crypto.sha256(bytes)) {
+        "8a52a2eb6b6a6779ebbe05cfc70b7c5922557cbda53135e401dbba90943aef1c" => 100,
+        "18ce439e7cb1d2c1a6271c62b0964275af34b96e26529be03ec82efe152bc175" => 10_000,
+        _ => fail .Usage,
+    }
+}
+
+priv fn trial_target(req: http.Request) -> i64 {
+    let query = std.bytes.to_str(req.query()) ?? return 0
+    vamp_web.positive_id(query.strip_prefix("target=") ?? return 0) ?? 0
+}
+
+@derive(std.Json)
+priv struct TrialSession { actor: u64, lane: u64, cookie: str }
+
+priv fn trial_before(req: http.Request) -> Option<i64> {
+    let query = std.bytes.to_str(req.query()) ?? return .None
+    vamp_web.positive_id(query.strip_prefix("before=") ?? return .None)
+}
+
+// Serialize only public trial fields. Never query visit handles or form tokens.
+@derive(std.Json)
+priv struct TrialRecord { entity: str, id: i64, actor: i64, target: i64, value: str, detail: str }
+
+priv fn record(mut out: std.bytes.Bytes, row: TrialRecord) {
+    out.push_str(std.json.encode(row))
+    out.push_byte(10)
+}
+
+priv fn bench_import(args: [str], load: |str, str, u64| -> std.bytes.Bytes from { load } fails E) -> u8
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, E } {
+    if args.len() != 7 || args[1] != "--database" || args[3] != "--fixture" || args[5] != "--roster" ||
+       !args[4].starts_with("/") || !args[6].starts_with("/") {
+        return report(2, "bench-import --database TARGET --fixture ABSCSV --roster ABSFILE")?
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(args[4], 24_000_000) ?? return report(2, "fixture unavailable")?
+    let n = trial_scale(bytes.view_of()) ?? return report(2, "expected frozen Coven v3 fixture")?
+    let text = bytes.to_str() ?? return report(2, "invalid fixture encoding")?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(args[6]), .ReadWriteCreateNew, 384)
+        ?? return report(2, "a new roster path is required")?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.mode & 511 != 384 { return report(2, "cannot guarantee a private roster")? }
+    let data = load(args[2], text, n)?
+    std.sys.Fs.write_all(fd, data.view_of())?
+    std.sys.Fs.sync(fd, .Stable)?
+    std.sys.Stdio.write_out("{\"world\":1,\"members\":$n,\"sessions\":${n*2}}\n")?
+    0
+}

@@ -1,0 +1,56 @@
+namespace coven
+
+test "trial accepts local majority replicas only and rejects unknown fixtures" {
+    assert (try trial_scale(b"unknown")) is .Err(.Usage)
+    assert (try local_uri("mongo:0")) is .Err(.Configuration)
+    assert (try local_uri("mongo:localhost:27017")) is .Err(.Configuration)
+    let uri = local_uri("mongo:27017")?
+    assert uri.contains("w=majority&journal=true&retryWrites=false")
+}
+
+@timeout(ms: 90_000)
+test "trial imports and reopens on a disposable MongoDB replica, including feed revocation and publication" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vamp_mongodb.Native } {
+        let port = std.sys.Env.var("VAMP_TEST_MONGO_PORT") ?? ""
+        let path = std.sys.Env.var("COVEN_TRIAL_CSV") ?? ""
+        if port.is_empty() || path.is_empty() { std.r#test.skip("requires a fresh replica and Coven v3 quick fixture") }
+        let text = std.sys.Fs.read_text(path)?
+        assert trial_scale(text)? == 100
+        let target = "mongo:$port"
+        let uri = local_uri(target)?
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        provide { vamp_mongodb.Pooled(uri, "coven_benchmark", 1) } {
+            assert prepare()? == 1 && prepare()? == 0
+            assert !database_ready()?
+        }
+        let bytes = mongo_import(target, text, 100)?
+        let roster = bytes.to_str() ?? fail vamp_mongodb.Error.Document
+        let lines = roster.lines()
+        assert lines.len() == 200
+        let mira = std.json.decode<TrialSession>(lines[20])?
+        let sol = std.json.decode<TrialSession>(lines[42])?
+        let before = mongo_export(target)?
+        assert before.lines().len() == 1100 && !before.contains(sol.cookie)
+        provide { vamp_mongodb.Pooled(uri, "coven_benchmark", 2), Application(.{}, app_routes(false)) } {
+            assert database_ready()?
+            assert http.call(.Get, "/").status == 403
+            let m = Browser { cookie: "Cookie: coven_session=${mira.cookie}\r\n", token: "" }
+            let s = Browser { cookie: "Cookie: coven_session=${sol.cookie}\r\n", token: "" }
+            let page = http.call(.Get, "/?target=11", s.cookie)
+            assert page.status == 200 && page.headers.contains("X-Bench-Calls")
+            s.token = form_token(page)
+            assert http.call(.Get, "/posts/42", s.cookie).status == 404
+            let _ = browser_post(mut s, "/friends/11", "action=accept")
+            assert http.call(.Get, "/posts/42", s.cookie).status == 200
+            assert html_body(http.call(.Get, "/?before=43", s.cookie)).contains("Meet at moonrise")
+            m.token = form_token(http.call(.Get, "/?target=22", m.cookie))
+            let _ = browser_post(mut m, "/friends/22", "action=remove")
+            assert http.call(.Get, "/posts/42", s.cookie).status == 404
+            assert !html_body(http.call(.Get, "/?before=43", s.cookie)).contains("Meet at moonrise")
+            assert browser_post(mut m, "/posts", "body=Friends+post+6").contains("Friends post 6")
+        }
+        let after = mongo_export(target)?
+        assert after.lines().len() == 1100 && after.contains("Friends post 6") && !after.contains(mira.cookie)
+    }
+}

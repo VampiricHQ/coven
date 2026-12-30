@@ -1,0 +1,63 @@
+namespace coven
+
+priv fn report(status: u8, message: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n")?
+    status
+}
+
+priv fn mongo_import(target: str, text: str, n: u64) -> std.bytes.Bytes
+    needs { vamp_mongodb.Native, std.sys.Clock, std.sys.Random } fails { vamp_mongodb.Error } {
+    let lines = text.lines()
+    let names: Vec<str> = [""]
+    for i in 1u64..n+1 {
+        let fields = lines[i].split(",")
+        if fields.len() != 7 || fields[0] != "member" || fields[1] != "$i" { fail .Document }
+        names.push(fields[5].clone())
+    }
+    let roster = std.bytes.Bytes.new()
+    provide { vamp_mongodb.Pooled(local_uri(target)?, "coven_benchmark", 1) } {
+        provide { vamp_mongodb.Checkout(true) } {
+            check_replica()?
+            if !coven_mongo.ready()? { fail .Configuration }
+            vamp_mongodb.Session.insert("schema", "started", .Bool(true))?
+            vamp_mongodb.Session.commit()?
+        }
+        let pos = 1u64
+        while pos < lines.len() {
+            let end = std.num.min(lines.len(), pos + 500)
+            provide { vamp_mongodb.Checkout(true) } {
+                coven_mongo.trial_insert(lines[pos..end], names)?
+                vamp_mongodb.Session.commit()?
+            }
+            pos = end
+        }
+        let deadline = std.sys.Clock.wall().ns / 1_000_000_000 + 7200
+        pos = 0
+        while pos < n {
+            let end = std.num.min(n, pos + 200)
+            provide { vamp_mongodb.Checkout(true) } {
+                for actor in pos+1..end+1 {
+                    for lane in 0u64..2 {
+                        let cookie = nonce()?
+                        coven_mongo.trial_lane(actor.to_i64(), lane.to_i64(), cookie, nonce()?, deadline)?
+                        roster.push_str(std.json.encode(TrialSession { actor, lane, cookie }))
+                        roster.push_byte(10)
+                    }
+                }
+                if end == n { vamp_mongodb.Session.insert("schema", "loaded", .Bool(true))? }
+                vamp_mongodb.Session.commit()?
+            }
+            pos = end
+        }
+    }
+    move roster
+}
+
+priv fn mongo_export(target: str) -> str needs { vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Pooled(local_uri(target)?, "coven_benchmark", 1), vamp_mongodb.Checkout(true) } {
+        check_replica()?
+        let text = coven_mongo.trial_snapshot()?
+        vamp_mongodb.Session.commit()?
+        move text
+    }
+}

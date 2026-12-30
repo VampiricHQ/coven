@@ -11,21 +11,73 @@ blood run benchmark/build/main.blood -- --test
 blood run benchmark/build/main.blood -- --release
 ```
 
-The Blood builder stages a disposable copy of the application and vendored framework with the same frozen dependencies. It applies the trial changes to that copy and fails if the original source no longer matches. The release build creates `tmp/bench_app`. Run it from the app root so it can load the same assets and development configuration as Coven. It accepts only `db prepare`, `bench-import` and loopback `server`. The staged app removes the editor, character and sandbox controls, shared playground, report and moderator endpoints, guest creation and automatic sandbox resets.
+The Blood builder stages a disposable copy of the application and vendored framework with the same frozen dependencies. It applies the trial changes to that copy. The release build creates `tmp/bench_app`. Run it from the app root so it can load the same assets and development configuration as Coven. It accepts `db prepare`, `bench-import`, loopback `server` and `bench-export`. The staged app removes the editor, character and sandbox controls, shared playground, report and moderator endpoints, guest creation and automatic sandbox resets.
 
 ## Disposable local trial
 
-Generate the official quick or scored Coven CSV using the benchmark harness and set `FIXTURE` to its absolute path. Use a new private directory for each trial.
+Generate the official quick Coven CSV using a sibling [Vampiric benchmark harness](https://github.com/VampiricHQ/vampiric.dev/tree/main/benchmarks/database/harness) checkout. Use a new private directory for each trial.
 
 ```sh
+umask 077
 trial=$(mktemp -d "$PWD/tmp/coven-trial-XXXXXXXX")
+FIXTURE="$trial/coven-quick.csv"
+(cd ../vampiric.dev/benchmarks/database/harness && blood run --frozen -- --fixture coven quick) > "$FIXTURE"
+app=tmp/bench_app
+workers=2
 target="$trial/data.hcx"
-tmp/bench_app db prepare --database "$target"
-tmp/bench_app bench-import --database "$target" --fixture "$FIXTURE" --roster "$trial/roster.jsonl"
-tmp/bench_app server --database "$target" --port 0 --workers 2
+"$app" db prepare --database "$target"
+"$app" bench-import --database "$target" --fixture "$FIXTURE" --roster "$trial/roster.jsonl"
+"$app" bench-export --database "$target" > "$trial/initial.jsonl"
+"$app" server --database "$target" --port 0 --workers "$workers"
 ```
 
-Keep the same target throughout. A local `.hcx` path selects embedded Hemocortex. Use `hc://127.0.0.1:PORT` for a separate loopback server on a fresh disposable journal, `$trial/data.sqlite3` for SQLite, or `pg:/absolute/path/to/config.json` for a dedicated empty PostgreSQL database using Coven’s loopback settings. Do not use an existing application database. The staged migrations retain each fixture member’s age, source timestamps and friendship IDs, with distinct checksums from normal Coven. The importer accepts only the two frozen input digests. A rejected or interrupted setup may leave staged rows or an empty or partial roster. Discard the entire trial and start fresh.
+Stop the app after the HTTP actions. For a separate database process, restart it on the same data and update its endpoint if the port changed. Run the export in a new process.
+
+```sh
+"$app" bench-export --database "$target" > "$trial/observed.jsonl"
+wc -l "$trial/initial.jsonl" "$trial/observed.jsonl"
+sha256sum "$trial/initial.jsonl" "$trial/observed.jsonl"
+```
+
+Each line has `entity`, `id`, `actor`, `target`, `value` and `detail`. The initial quick snapshot contains 100 members, 200 friendships and 800 posts. The rows retain ages, canonical pair order, invitation direction, state, post IDs, authors, body and friends-only visibility. For a friendship, `id` is zero, `actor` requested the friendship and `target` received the request. The export omits timestamps, source friendship IDs, receipts and sessions. It rejects foreign worlds. Score only after checking the exact records and HTTP outcomes against the executed trace.
+
+Use a **dedicated empty target** for every import. The importer accepts only the two frozen input digests. A rejected or interrupted setup may leave staged rows or a partial roster. Discard that trial.
+
+## Providers and durability
+
+Set `app`, `workers` and `target` before the prepare step. The separate builds need their own native libraries.
+
+| Provider | Executable and target | Transaction and worker behavior |
+| --- | --- | --- |
+| Hemocortex embedded | `tmp/bench_app` and a new `.hcx` file | Two workers share one journal owner. Transactions have private snapshots with serialized publication. |
+| Hemocortex server | `tmp/bench_app` and `hc://127.0.0.1:PORT` | Start [the pinned server](../docs/hemocortex-0.0.1.md#standalone) on a fresh journal. Each worker opens a client. Preserve the entire journal and head directory across restarts. |
+| PostgreSQL 18 | `tmp/bench_app` and `pg:/absolute/config.json` | Use the [loopback configuration](../POSTGRES.md) with two pool connections. Reads request repeatable read. Writes lock the visitors table to serialize writers. Verify fsync, synchronous commit and full-page writes. |
+| MySQL 8.4 | `tmp/bench_mysql` and `mysql:/absolute/config.json` | Set `workers=1`. The [local socket configuration](../MYSQL.md) opens one InnoDB connection. Use repeatable read. Writes lock the migration row. Startup checks foreign keys, autocommit, binary logging, flush-at-commit and binlog sync. |
+| MongoDB 8.0 | `tmp/bench_mongo` and `mongo:PORT` | Two workers share a bounded pool. Transactions use snapshot reads and majority journaled commits with automatic driver write retries disabled. |
+
+For SQLite, `tmp/bench_app` with a plain file uses Blood’s `sql.sqlite` and `bsqlite` with WAL and synchronous NORMAL. Keep this path for functional checks only. A durable SQLite comparison requires a separate native SQLite build with synchronous FULL verified on every worker.
+
+Build MySQL with MariaDB Connector/C 3.x installed. Build MongoDB with the [MongoDB C Driver 2.x libraries](../mongodb/README.md) available at compile and runtime.
+
+```sh
+blood run benchmark/build/main.blood -- --mysql
+blood run benchmark/build/main.blood -- --mongo --check
+blood run benchmark/build/main.blood -- --mongo --lint
+blood run benchmark/build/main.blood -- --mongo
+```
+
+For a functional MongoDB check on a trusted local host, the [Nightwire replica launcher](https://github.com/VampiricHQ/nightwire/tree/main/mongodb/replica) can provision a disposable single-member `vamp_preflight` replica on loopback. It requires a local Docker `mongo:8.0` image. Run this in a separate terminal from Coven’s root and keep it open.
+
+```sh
+(cd ../nightwire/mongodb/replica && blood run replica.main --frozen -- --demo)
+```
+
+Use the printed port for `PORT`. The following live test consumes the empty database. Create a fresh replica before running the CLI trial. Press Enter in the launcher's terminal to destroy the replica. Its tmpfs storage is unsuitable for crash or power-loss evidence.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 COVEN_TRIAL_CSV="$FIXTURE" VAMP_TEST_MONGO_PORT="$PORT" \
+  blood run benchmark/build/main.blood -- --mongo --test
+```
 
 ## Session contract
 
@@ -33,10 +85,14 @@ All actors share world 1. The importer adds the members, canonical friendships a
 
 Send the cookie value as `coven_session`. GET `/` to read the live publish form or GET `/?target=ID` to select a specific friendship form. Submit the matching `token` and `body` to `/posts` or the matching `token` and `action=invite` to `/friends/ID` as same-origin URL-encoded form data. Follow the 303 to `/`. Direct reads use `/posts/ID`. The benchmark rejects missing or expired sessions. CSRF checks, write transactions, post validation, friendship actions and rendered cards come from Coven.
 
-## Shared SQL workload
+For the revocation check, Sol (22) accepts Mira’s invitation with `POST /friends/11` and `action=accept`. Verify Sol can read `/posts/42` and find its link on the feed at `/?before=43`. The cursor requests the latest 50 visible posts below that ID. Mira (11) removes the friendship through `POST /friends/22` with `action=remove`. Sol must now receive 404 from the direct URL and see no link on that feed page. Ren (33) retains access.
 
-Every provider runs the same reader in `readers.blood`. The original join with two edge directions can inspect the entire product of posts and friendships before applying the visibility predicate. The staged reader fetches both sides of the viewer’s canonical friendships using the existing composite indexes. It passes the viewer and accepted peer IDs as bound parameters to the same visibility predicate for the newest 50 notes, the total and the direct URL. A set query supplies member names. Hidden notes and blocked contacts remain excluded. Each read uses one transaction. On PostgreSQL the reader requests repeatable read to keep all statements on one snapshot.
+## Schema and workload
+
+The SQL builds use `readers.blood`. Members and posts have a primary key on world and ID. Friendships have a primary key on world, low and high, plus a reverse index on world, high and low. Posts have an index on world, author and ID. The staged migrations add ages, source timestamps, fixture friendship IDs and the publication counter. The reader fetches both directions of the viewer’s friendships, binds accepted peer IDs to the same visibility predicate for the newest 50 notes, total and direct URL, and looks up names in one query. Hidden notes and blocked contacts remain excluded.
 
 The import stores the last contiguous fixture post ID in `post_heads` with the session records. Only publication inserts posts after import. The existing writer transaction advances this value with a checked update and inserts the post, so rollback undoes both. This avoids a full-relation maximum when allocating an ID. Tests compare the staged reader to Coven’s original SQL joins for both friendship directions, pending requests, hidden posts, blocked contacts, total counts and ordering beyond the first 50 notes.
 
-Worker responses include `X-Bench-Calls` and `X-Bench-Ns` for outer SQL call counts and elapsed time, including waits. Import, readiness and form discovery are outside timed actions. Run the external benchmark harness for resource limits, scheduling, validation and results. A working import or sequential HTTP trace does not establish capacity. The comparison binary supports the four SQL targets above. MySQL and MongoDB require separate work before a full protocol comparison.
+The MongoDB build uses `coven_benchmark` with unique indexes on member and post identities, ordered pairs and request receipts. It has reverse friendship, post author, event timeline, visitor world and expiry indexes. Visitor world allows multiple lanes. The importer sets its ready marker in the last session transaction. The reader resolves current accepted pairs before querying author IDs in the same snapshot. Posts store their author names. A publication reads the latest ID before inserting a new document. Each friendship change, receipt, event and visitor revision commits together. Receipt keys include the actor, lane generation and revision. Only definite pre-commit failures may retry. Reopen and inspect any uncertain commit.
+
+Worker responses include `X-Bench-Calls` and `X-Bench-Ns` for outer SQL calls or MongoDB session operations. The MongoDB timer counts document operations and commit, excluding checkout. The SQL timer includes begin and commit. Import, readiness and form discovery are outside timed actions. Use the external benchmark harness for resource limits, scheduling, validation and results. A working import or sequential HTTP trace does not establish capacity.

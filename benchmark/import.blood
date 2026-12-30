@@ -1,25 +1,8 @@
 namespace coven
 
-// Frozen v3 inputs only. The checked Coven CSV has no quotes, embedded LF or
-// embedded comma. Reject changes before interpreting any field or opening a DB.
-priv fn trial_scale(bytes: [u8]) -> u64 fails { sql.Error } {
-    match std.enc.hex_str(std.crypto.sha256(bytes)) {
-        "8a52a2eb6b6a6779ebbe05cfc70b7c5922557cbda53135e401dbba90943aef1c" => 100,
-        "18ce439e7cb1d2c1a6271c62b0964275af34b96e26529be03ec82efe152bc175" => 10_000,
-        _ => fail .Usage,
-    }
-}
-
-priv fn trial_target(req: http.Request) -> i64 {
-    let query = std.bytes.to_str(req.query()) ?? return 0
-    vamp_web.positive_id(query.strip_prefix("target=") ?? return 0) ?? 0
-}
-
-@derive(std.Json)
-priv struct TrialSession { actor: u64, lane: u64, cookie: str }
-
 priv fn trial_bind(mut params: Vec<sql.Val>, value: str) -> str needs { sql.Db } {
     params.push(.Text(value.clone()))
+    if sql.Db.dialect() == .Mysql { return "?" }
     if sql.Db.dialect() == .Sqlite { "?${params.len()}" } else { "$$${params.len()}" }
 }
 
@@ -61,7 +44,7 @@ priv fn trial_sessions(n: u64, deadline: i64) -> std.bytes.Bytes needs { sql.Db,
     let roster = std.bytes.Bytes.new()
     let pos = 0u64
     while pos < n {
-        let end = std.num.min(n, pos + 200)
+        let end = std.num.min(n, pos + if sql.Db.dialect() == .Mysql { 64u64 } else { 200u64 })
         let params = Vec.new<sql.Val>()
         let statement = "INSERT INTO visitors(handle,token,member,shared,deadline) VALUES "
         for actor in pos+1..end+1 {
@@ -95,7 +78,7 @@ priv fn trial_load(input: str, n: u64, postgres: bool) -> std.bytes.Bytes
     for (kind, count) in [("member", n), ("friendship", n*2), ("post", posts)] {
         let end = pos + count
         while pos < end {
-            let stop = std.num.min(end, pos + 900)
+            let stop = std.num.min(end, pos + if sql.Db.dialect() == .Mysql { 256u64 } else { 900u64 })
             trial_insert(lines[pos..stop], kind)?
             pos = stop
         }
@@ -125,25 +108,4 @@ priv fn trial_open(target: str, text: str, n: u64) -> std.bytes.Bytes
         provide { vamp_hemocortex.Open(target) } { return trial_load(text, n, false)? }
     }
     provide { sql.sqlite.Open(target, .{}) } { trial_load(text, n, false)? }
-}
-
-priv fn bench_import(args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll,
-            std.sys.TlsRoots, std.sys.Dns } fails { std.sys.IoError } {
-    if args.len() != 7 || args[1] != "--database" || args[3] != "--fixture" || args[5] != "--roster" ||
-       !args[4].starts_with("/") || !args[6].starts_with("/") {
-        return report(2, "bench-import --database TARGET --fixture ABSCSV --roster ABSFILE")?
-    }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(args[4], 24_000_000) ?? return report(2, "fixture unavailable")?
-    let n = trial_scale(bytes.view_of()) ?? return report(2, "expected frozen Coven v3 fixture")?
-    let text = bytes.to_str() ?? return report(2, "invalid fixture encoding")?
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(args[6]), .ReadWriteCreateNew, 384)
-        ?? return report(2, "a new roster path is required")?
-    defer std.sys.Fs.close_quiet(move fd)
-    if std.sys.Fs.stat_fd(fd)?.mode & 511 != 384 { return report(2, "cannot guarantee a private roster")? }
-    let data = trial_open(args[2], text, n) ?? return report(1, "trial import failed, discard this trial")?
-    std.sys.Fs.write_all(fd, data.view_of())?
-    std.sys.Fs.sync(fd, .Stable)?
-    std.sys.Stdio.write_out("{\"world\":1,\"members\":$n,\"sessions\":${n*2}}\n")?
-    0
 }

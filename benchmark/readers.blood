@@ -59,7 +59,7 @@ priv fn trial_circle(viewer: Viewer, edges: [TrialEdge], target: i64) -> Vec<Con
 // The authenticated author is visible even with no friends. Pending edges
 // grant no access. Like the original, blocks affect the contact list and
 // hidden verdicts affect posts. The author's name always comes from members.
-priv fn trial_feed(viewer: Viewer, edges: [TrialEdge], id: Option<i64>) -> (Vec<Post>, i64)
+priv fn trial_feed(viewer: Viewer, edges: [TrialEdge], id: Option<i64>, before: Option<i64> = .None) -> (Vec<Post>, i64)
     needs { sql.Db } fails { sql.Error } {
     let world = viewer.world
     let authors: Vec<i64> = [viewer.member]
@@ -70,7 +70,8 @@ priv fn trial_feed(viewer: Viewer, edges: [TrialEdge], id: Option<i64>) -> (Vec<
     let omit = trial_exclude(hidden)
     let visible = sql"WHERE world=$world AND author IN ${sql.list(authors)} $omit"
     let direct = sql.opt(id, |key| sql"AND id=$key")
-    let notes = sql"SELECT id,author,body FROM posts $visible $direct ORDER BY id DESC LIMIT 50".query_as<TrialNote>()?
+    let cursor = if id is .Some { sql"" } else { sql.opt(before, |key| sql"AND id<$key") }
+    let notes = sql"SELECT id,author,body FROM posts $visible $direct $cursor ORDER BY id DESC LIMIT 50".query_as<TrialNote>()?
     let total = sql"SELECT COUNT(*) FROM posts $visible".scalar<i64>()?
     let names = sql"SELECT id,name FROM members WHERE world=$world AND id IN ${sql.list(authors)}".query_as<TrialMember>()?
     let posts = Vec.new<Post>()

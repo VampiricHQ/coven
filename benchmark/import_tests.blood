@@ -41,6 +41,15 @@ test "two lanes share one member, enforce their own CSRF tokens and preserve pos
         assert http.call(.Get, "/posts/42", sol).status == 404
         assert http.call(.Get, "/posts/999", sol).status == 404
         assert http.call(.Get, "/posts/42", ren).status == 200
+        let friend = Browser { cookie: sol.clone(), token: form_token(http.call(.Get, "/?target=11", sol)) }
+        let _ = browser_post(mut friend, "/friends/11", "action=accept")
+        assert http.call(.Get, "/posts/42", sol).status == 200
+        assert html_body(http.call(.Get, "/?before=43", sol)).contains("Meet at moonrise")
+        assert !html_body(http.call(.Get, "/?before=42", sol)).contains("Meet at moonrise")
+        let _ = browser_post(mut mira, "/friends/22", "action=remove")
+        assert http.call(.Get, "/posts/42", sol).status == 404
+        assert !html_body(http.call(.Get, "/?before=43", sol)).contains("Meet at moonrise")
+        assert http.call(.Get, "/posts/42", ren).status == 200
         let wrong = Browser { cookie: other.cookie.clone(), token: mira.token.clone() }
         let _ = browser_post(mut wrong, "/posts", "body=Blocked", 403)
         let _ = browser_post(mut other, "/session", "action=character&who=22", 404)
@@ -103,5 +112,27 @@ test "batched readers match the application joins for both edge directions, hidd
         assert status is .Err(.Usage)
         assert sql"SELECT last_id FROM post_heads WHERE world=1".scalar<i64>()? == 130
         assert sql"SELECT COUNT(*) FROM posts WHERE world=1 AND id>130".scalar<i64>()? == 0
+    }
+}
+
+test "export preserves the requester, post text and member age, excludes sessions and refuses foreign worlds" {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = apply_database(.Prepare, migrations())?
+        trial_insert(["member,11,0,0,1,Mira,31", "member,22,0,0,1,Sol,29"], "member")?
+        trial_insert(["friendship,1,22,11,2,pending,"], "friendship")?
+        trial_insert(["post,42,11,0,3,Moonrise,friends"], "post")?
+        trial_head(42)?
+        let _ = trial_sessions(22, 9000)?
+        install_cycle(1, 9000)?
+        let rows = trial_snapshot(false)?.lines()
+        assert rows.len() == 4
+        let mira = std.json.decode<TrialRecord>(rows[0])?
+        assert mira.entity == "member" && mira.id == 11 && mira.value == "Mira" && mira.detail == "31"
+        let edge = std.json.decode<TrialRecord>(rows[2])?
+        assert edge.entity == "friendship" && edge.id == 0 && edge.actor == 22 && edge.target == 11 && edge.value == "pending"
+        let post = std.json.decode<TrialRecord>(rows[3])?
+        assert post.id == 42 && post.actor == 11 && post.value == "Moonrise" && post.detail == "friends"
+        let _ = sql"INSERT INTO members(world,id,name,age,created_s) VALUES(2,1,'Other',29,1)".exec()?
+        assert (try trial_snapshot(false)) is .Err(.Usage)
     }
 }

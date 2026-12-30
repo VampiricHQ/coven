@@ -1,0 +1,23 @@
+namespace coven
+
+// mysql_demo holds one local connection. The original MySQL entry point
+// checks the server settings and the single-worker constraint at startup.
+pub fn trial_mysql(args: [str]) -> u8
+    needs { sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
+            std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.is_empty() { return 2 }
+    if args[0] == "server" || (args.len() > 1 && args[0] == "db" && args[1] == "prepare") {
+        return mysql_run(args)?
+    }
+    if args.len() < 3 || args[1] != "--database" || !args[2].starts_with("mysql:") { return 2 }
+    let _ = mysql_settings() ?? return report(1, "invalid MySQL settings")?
+    if args[0] == "bench-import" {
+        return bench_import(args, |_path: str, data: str, n: u64| -> std.bytes.Bytes {
+            trial_load(data, n, false)?
+        }) ?? return report(1, "MySQL import failed")?
+    }
+    if args[0] != "bench-export" || args.len() != 3 { return 2 }
+    let text = trial_snapshot(false) ?? return report(1, "cannot reopen MySQL trial for export")?
+    std.sys.Stdio.write_out_no_sigpipe(text)?
+    0
+}
