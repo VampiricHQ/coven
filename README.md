@@ -2,9 +2,9 @@
 
 The optional [MongoDB 8.0 HTTP build](mongodb/README.md) runs the private circle with a native driver. See [provider coverage](docs/compatibility.md) and the [shared playground guide](PLAYGROUND.md) for features and limits.
 
-A small vampire social network built with [Vampiric Web](https://github.com/maplepreneur/vampiric-web) and Blood 0.0.24. Switch between three fictional friends, write a note, then see who can read it as friendships change. The feed, count and individual pages use the same database rule.
+A small vampire social network built with [Vampiric Web](https://github.com/VampiricHQ/web) and Blood 0.0.24. Switch between three fictional friends, write a note, then see who can read it as friendships change. The feed, count and individual pages use the same database rule.
 
-SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The native app also supports [Hemocortex](https://github.com/maplepreneur/hemocortex) in embedded and standalone modes through the same Blood `sql.Db` queries. Both modes are experimental.
+SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The native app also supports [Hemocortex](https://github.com/VampiricHQ/hemocortex) in embedded and standalone modes through the same Blood `sql.Db` queries. Both modes are experimental.
 
 [MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
 It also supports the existing database modes. The standard app keeps SQLite as its default.
