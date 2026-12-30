@@ -4,7 +4,7 @@ Package {
     entry: "coven.main"
     caps: [.Clock, .Fs, .Stdio, .Net, .Process, .Random, .Scheduler, .Env]
     deps: [
-        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/VampiricHQ/vamp_hemocortex.git", rev: "52892779ff59ac1c616c966e7edee8d69e6fbae3" }, caps: [.Clock, .Fs, .Net] },
+        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/VampiricHQ/vamp_hemocortex.git", rev: "49da3d69707b06c85a46912ca8c8596645a805b1" }, caps: [.Clock, .Fs, .Net] },
         Dep { name: "vamp_public", caps: [] },
         Dep { name: "vamp_web", caps: [] },
         Dep { name: "vamp_server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
