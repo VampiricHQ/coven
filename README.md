@@ -1,5 +1,7 @@
 # Coven
 
+[MongoDB model and native replica tests](mongodb/README.md) run separately from the SQL server. See the [shared playground guide](PLAYGROUND.md) for moderation and limits.
+
 A small vampire social network built with [Vampiric Web](https://github.com/maplepreneur/vampiric-web) and Blood 0.0.24. Switch between three fictional friends, write a note, then see who can read it as friendships change. The feed, count and individual pages use the same database rule.
 
 SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The native app also supports [Hemocortex](https://github.com/maplepreneur/hemocortex) in embedded and standalone modes through the same Blood `sql.Db` queries. Both modes are experimental.
@@ -69,7 +71,8 @@ checks both visitors after reopening SQLite and embedded Hemocortex twice.
 ### Local shared exercise
 
 Shared access requires an explicit server setting. For a supervised loopback
-exercise, use the compiled binary with a prepared database.
+exercise, prepare the database and follow the [operator guide](PLAYGROUND.md)
+to set `COVEN_MODERATOR` privately before starting the compiled binary.
 
 ```sh
 COVEN_SHARED=1 tmp/bin/coven server --database tmp/demo.sqlite3 --port 3000 --workers 2
@@ -78,7 +81,8 @@ COVEN_SHARED=1 tmp/bin/coven server --database tmp/demo.sqlite3 --port 3000 --wo
 Choose **Join shared playground** in two browser profiles. Refresh to see the
 other guest, then send and accept a request. Omit the setting on restart to
 close shared access. A returning guest can only return to their private circle.
-Keep sharing on loopback while reporting, review and quotas remain unfinished.
+Use **Report note** or **Block** for another guest. The local operator can
+review reports and pause all sharing without affecting private circles.
 
 ## Reproduce fixture 1
 
@@ -156,4 +160,4 @@ blood test -k standalone
 
 This is a local development example. Use fictional data. Sessions expire after two hours. The next application request removes expired visitors, private circles and their shared guest activity. At most 50 sessions can be active. A restart preserves unexpired sessions in the database.
 
-Shared mode uses manual refresh. It has no production account system or moderation queue. Keep it on loopback. Automatic live updates, public hosting and additional database providers require separate verification.
+Shared mode uses manual refresh. The local review queue uses one operator key. Keep it on loopback. Automatic live updates, public hosting and additional database providers require separate verification.

@@ -1,6 +1,7 @@
 namespace coven
 
 priv struct AppConfig {
+    moderator_digest: str = "",
     shared: bool = false,
     postgres: bool = false,
     environment: vamp_web.Environment = .Test,

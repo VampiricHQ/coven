@@ -8,7 +8,7 @@ test "Hemocortex replays a visitor's session, friendship and later revocation" {
         let sol = Browser { cookie: "", token: "" }
         provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
             assert http.call(.Get, "/ready").status == 503
-            assert sql.migrate(migrations())? == 2
+            assert sql.migrate(migrations())? == migrations().len()
             sol = visit_home()
             let _ = browser_post(mut sol, "/session", "action=character&who=22")
             assert http.call(.Get, "/posts/42", sol.cookie).status == 404

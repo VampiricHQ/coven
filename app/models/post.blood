@@ -8,12 +8,15 @@ priv fn visible_posts_scope(viewer: Viewer, id: Option<i64>) -> sql.Query {
     let actor = viewer.member
     let visible = sql.where_all([
         sql"p.world = ${viewer.world}",
+        sql"hidden.item IS NULL",
         sql"(p.author=$actor OR f.accepted=1)",
         sql.opt(id, |key| sql"p.id=$key"),
     ])
     // The ordered pair is unique, so a post can join at most one friendship.
     sql"LEFT JOIN friendships f ON f.world=p.world
         AND ((f.low=$actor AND f.high=p.author) OR (f.high=$actor AND f.low=p.author))
+        LEFT JOIN play_reports hidden ON hidden.room=p.world AND hidden.kind=1
+            AND hidden.item=p.id AND hidden.verdict=1
         $visible"
 }
 

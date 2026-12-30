@@ -40,6 +40,9 @@ priv fn expire_visits(now: i64) needs { sql.Db } fails { sql.Error } {
         let id = row.id
         let guest = id + 1000
         clear_private(id)?
+        let _ = sql"DELETE FROM play_rates WHERE room=0 AND actor=$guest".exec()?
+        let _ = sql"DELETE FROM play_blocks WHERE room=0 AND (low=$guest OR high=$guest)".exec()?
+        let _ = sql"DELETE FROM play_reports WHERE room=0 AND author=$guest".exec()?
         let _ = sql"DELETE FROM posts WHERE world=0 AND author=$guest".exec()?
         let _ = sql"DELETE FROM friendships WHERE world=0 AND (low=$guest OR high=$guest)".exec()?
         let _ = sql"DELETE FROM members WHERE world=0 AND id=$guest".exec()?

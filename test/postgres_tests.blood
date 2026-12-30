@@ -12,19 +12,22 @@ test "PostgreSQL Coven runs the same private, shared, expiry and visibility jour
         let password = std.sys.Env.var("COVEN_PG_PASSWORD") ?? fail sql.Error.Usage
         let prefix = std.sys.Env.var("COVEN_PG_PREFIX") ?? fail sql.Error.Usage
         assert !prefix.is_empty() && !password.is_empty() && port > 0
-        for scenario in ["private", "shared", "expiry", "visibility", "publish"] {
+        let operator_key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        for scenario in ["playground", "private", "shared", "expiry", "visibility", "publish"] {
             let pool = sql.pg.PoolConfig {
                 pg: .{ host: "127.0.0.1", port, user: "covenprobe", password: password.clone(),
                        database: "$prefix$scenario", sslmode: .Disable, connect_timeout_ms: 3000 },
                 max_size: 2, acquire_timeout_ms: 500, test_on_checkout: true,
             }
-            provide { sql.pg.Open(pool), Application(.{ postgres: true, shared: scenario == "shared" }, app_routes(false)) } {
+            provide { sql.pg.Open(pool), Application(.{ postgres: true, moderator_digest: operator_digest(operator_key),
+                      shared: scenario == "playground" || scenario == "shared" }, app_routes(false)) } {
                 assert sql.Db.dialect() == .Postgres
                 assert sql"SELECT current_setting('fsync')".scalar<str>()? == "on"
                 assert sql"SELECT current_setting('synchronous_commit')".scalar<str>()? == "on"
                 assert sql"SELECT current_setting('full_page_writes')".scalar<str>()? == "on"
                 assert http.call(.Get, "/ready").status == 503
                 match scenario {
+                    "playground" => playground_journey(operator_key, true)?,
                     "private" => check_private_circle(true)?,
                     "shared" => check_playground(true)?,
                     "expiry" => check_expiration(true)?,

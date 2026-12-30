@@ -113,7 +113,8 @@ priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, t
         },
     }
     config.postgres = options.database.starts_with("pg:")
-    config.shared = std.sys.Env.var("COVEN_SHARED") == .Some("1")
+    config.moderator_digest = operator_digest(std.sys.Env.var("COVEN_MODERATOR") ?? "")
+    config.shared = std.sys.Env.var("COVEN_SHARED") == .Some("1") && !config.moderator_digest.is_empty()
     config.assets = assets
     config.environment = profile.environment
     config.workers = true

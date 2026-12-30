@@ -5,7 +5,7 @@ priv fn post_routes() -> ResourceRoutes {
         resource: .{
             name: "Post", model: "app/models/post.blood", reader: "visible_posts",
             controller: "app/controllers/posts.blood", view: "app/views/posts.blood",
-            migrations: ["db/migrate/001_members.blood", "db/migrate/002_network.blood"],
+            migrations: ["db/migrate/001_members.blood", "db/migrate/002_network.blood", "db/migrate/003_playground.blood"],
             request_test: "test/posts_tests.blood",
         },
         endpoints: [
@@ -14,6 +14,8 @@ priv fn post_routes() -> ResourceRoutes {
             .{ method: .Get, pattern: "/posts/{id}", name: "posts_show", handler: "posts_show" },
             .{ method: .Post, pattern: "/posts", name: "posts_create", handler: "posts_create" },
             .{ method: .Post, pattern: "/friends/{id}", name: "friends_change", handler: "friends_change" },
+            .{ method: .Post, pattern: "/moderator", name: "moderator", handler: "moderate" },
+            .{ method: .Post, pattern: "/reports/{id}", name: "report_post", handler: "report_post" },
             .{ method: .Post, pattern: "/session", name: "session_change", handler: "session_change" },
         ],
     }
@@ -47,7 +49,7 @@ priv fn coven_cookie(cookies: str) -> Option<str> fails { vamp_web.SessionError 
     selected
 }
 
-priv fn submit(req: http.Request, action: str, visit: Visitor, shared: bool) -> http.Response
+priv fn submit(req: http.Request, action: str, visit: Visitor, shared: bool, now: i64) -> http.Response
     needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let viewer = identity(visit)
     let command = form_value(req, "action") ?? ""
@@ -57,6 +59,17 @@ priv fn submit(req: http.Request, action: str, visit: Visitor, shared: bool) -> 
             return http.Response.status(403)
         }
     }
+    if action == "report_post" {
+        if visit.shared != 1 { return http.Response.status(404) }
+        let id = member_id(req) ?? return http.Response.status(404)
+        let posts = visible_posts(viewer, .Some(id))?
+        if posts.is_empty() { return http.Response.status(404) }
+        return file_report(viewer.world, 1, id, posts[0].author, viewer.member, posts[0].body)?
+    }
+    let limited = visit.shared == 1 && (action == "posts_create" || (action == "friends_change" && command == "invite"))
+    if limited && !play_available(0, viewer.member, now)? { return play_limit() }
+    if visit.shared == 1 && action == "posts_create" &&
+       sql"SELECT COUNT(*) FROM posts WHERE world=0".scalar<i64>()? >= 200 { return play_limit() }
     let ok = match action {
         "posts_create" => publish(viewer, form_value(req, "body") ?? "")?,
         "friends_change" => friendship(viewer, member_id(req) ?? 0, command)?,
@@ -67,6 +80,7 @@ priv fn submit(req: http.Request, action: str, visit: Visitor, shared: bool) -> 
         if action == "posts_create" { return http.Response.text(422, "Write a note of 1 to 500 bytes.") }
         return http.Response.text(409, "That choice has changed. Refresh your circle and try again.")
     }
+    if limited { play_charge(0, viewer.member, now)? }
     http.Response.empty(303).with_header("Location", "/")
 }
 
@@ -109,7 +123,7 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
                 reserve_writer(config.postgres)?
                 let visit = load_visit(current, now)? ?? return http.Response.status(403)
                 if visit.token != token { return http.Response.status(403) }
-                submit(req, action, visit, config.shared)?
+                submit(req, action, visit, sharing_open(config.shared)?, now)?
             }
         })?
     }
@@ -123,13 +137,13 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
         })?
         let cookie = vamp_web.session_cookie(visit.handle, .{ secure: false, absolute_ms: 7_200_000 })
             ?? fail sql.Error.Internal
-        let response = posts_show(req, action, visit, config.shared)?
+        let response = posts_show(req, action, visit, sharing_open(config.shared)?)?
         return response.with_header("Set-Cookie", cookie.replace("vamp_session=", "coven_session="))
     }
     sql.tx(|mut tx: sql.Tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             let visit = load_visit(current, now)? ?? return http.Response.status(403)
-            posts_show(req, action, visit, config.shared)?
+            posts_show(req, action, visit, sharing_open(config.shared)?)?
         }
     })?
 }

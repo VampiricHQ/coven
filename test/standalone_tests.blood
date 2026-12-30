@@ -31,7 +31,8 @@ test "a standalone Hemocortex process serves the same Coven journeys" {
         build.timeout_ns = 180_000_000_000
         let result = std.sys.Process.run_status(build)?
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
-        for scenario in ["private", "playground", "expiration", "visibility"] {
+        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        for scenario in ["moderation", "private", "playground", "expiration", "visibility"] {
             let child_cmd = std.sys.command(binary)
             child_cmd.args = [dir.join("$scenario.hcx")?, "0"]
             let child = std.sys.spawn_io(child_cmd, std.sys.SpawnOptions.piped())?
@@ -39,9 +40,11 @@ test "a standalone Hemocortex process serves the same Coven journeys" {
             let url = server_path(mut child)?
             assert database_action(.Status, url)?.migrations[0].state == "pending"
             assert database_action(.Create, url)?.exists
-            if scenario != "visibility" { assert database_action(.Prepare, url)?.applied == migrations().len() }
-            provide { vamp_hemocortex.Open(url), Application(.{ shared: scenario == "playground" }, app_routes(false)) } {
+            if scenario != "visibility" && scenario != "moderation" { assert database_action(.Prepare, url)?.applied == migrations().len() }
+            provide { vamp_hemocortex.Open(url), Application(.{ shared: scenario == "playground" || scenario == "moderation",
+                      moderator_digest: operator_digest(key) }, app_routes(false)) } {
                 match scenario {
+                    "moderation" => playground_journey(key)?,
                     "private" => check_private_circle()?,
                     "playground" => check_playground()?,
                     "expiration" => check_expiration()?,

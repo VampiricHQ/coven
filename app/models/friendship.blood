@@ -13,7 +13,9 @@ priv fn circle(viewer: Viewer) -> Vec<Contact> needs { sql.Db } fails { sql.Erro
     sql"SELECT m.id, m.name, COALESCE(f.requester,0) AS requester, COALESCE(f.accepted,0) AS accepted
         FROM members m LEFT JOIN friendships f ON f.world = m.world
            AND ((f.low = $id AND f.high = m.id) OR (f.high = $id AND f.low = m.id))
-        WHERE m.world = ${viewer.world} AND m.id <> $id AND (m.world > 0 OR m.id > 1000)
+        LEFT JOIN play_blocks b ON b.room=m.world
+            AND ((b.low=$id AND b.high=m.id) OR (b.high=$id AND b.low=m.id))
+        WHERE b.low IS NULL AND m.world = ${viewer.world} AND m.id <> $id AND (m.world > 0 OR m.id > 1000)
         ORDER BY m.id ASC LIMIT 60".query_as<Contact>()?
 }
 
@@ -27,6 +29,15 @@ priv fn friendship(viewer: Viewer, other: i64, action: str) -> bool needs { sql.
     if world == 0 && (who <= 1000 || other <= 1000) { return false }
     let low = if who < other { who } else { other }
     let high = if who < other { other } else { who }
+    if world == 0 {
+        if blocked_pair(world, who, other)? { return false }
+        if action == "block" {
+            if sql"SELECT COUNT(*) FROM members WHERE world=0 AND id=$other".scalar<i64>()? != 1 { return false }
+            block_pair(world, who, other)?
+            let _ = sql"DELETE FROM friendships WHERE world=0 AND low=$low AND high=$high".exec()?
+            return true
+        }
+    }
     let changed = match action {
         "invite" => {
             if sql"SELECT COUNT(*) FROM members WHERE world=$world AND id=$other".scalar<i64>()? != 1 { return false }

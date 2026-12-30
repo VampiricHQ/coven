@@ -31,8 +31,8 @@ table lock for session limits, token rotation and post ID assignment.
 
 Set `COVEN_TEST_PG=1`, `COVEN_PG_PORT`, `COVEN_PG_PASSWORD` and a nonempty
 `COVEN_PG_PREFIX` for a disposable loopback cluster. Create an isolated
-role called `covenprobe` and five empty databases owned by it. Append
-`private`, `shared`, `expiry`, `visibility` and `publish` to the prefix.
+role called `covenprobe` and six empty databases owned by it. Append
+`playground`, `private`, `shared`, `expiry`, `visibility` and `publish` to the prefix.
 The test writes to these databases and expects a fresh set on each run.
 
 ```sh
