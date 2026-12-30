@@ -1,5 +1,10 @@
 namespace coven
 
+test "the SQL executable refuses MongoDB targets before creating a file" {
+    assert (try boot_options(["db", "prepare", "--database", "mongo:27017"])) is .Err(_)
+    assert (try boot_options(["server", "--database", "mongo:27017"])) is .Err(_)
+}
+
 test "database paths keep internal spaces and refuse accidental padding" {
     let options = boot_options(["db", "status", "--database", "tmp/team journal.sqlite3"])?
     assert options.database == "tmp/team journal.sqlite3"

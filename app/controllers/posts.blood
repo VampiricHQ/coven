@@ -1,54 +1,5 @@
 namespace coven
 
-priv fn post_routes() -> ResourceRoutes {
-    ResourceRoutes {
-        resource: .{
-            name: "Post", model: "app/models/post.blood", reader: "visible_posts",
-            controller: "app/controllers/posts.blood", view: "app/views/posts.blood",
-            migrations: ["db/migrate/001_members.blood", "db/migrate/002_network.blood", "db/migrate/003_playground.blood", "db/migrate/004_cycles.blood"],
-            request_test: "test/posts_tests.blood",
-        },
-        endpoints: [
-            .{ method: .Get, pattern: "/", name: "home", handler: "posts_index" },
-            .{ method: .Get, pattern: "/posts", name: "posts_index", handler: "posts_index" },
-            .{ method: .Get, pattern: "/posts/{id}", name: "posts_show", handler: "posts_show" },
-            .{ method: .Post, pattern: "/posts", name: "posts_create", handler: "posts_create" },
-            .{ method: .Post, pattern: "/friends/{id}", name: "friends_change", handler: "friends_change" },
-            .{ method: .Post, pattern: "/moderator", name: "moderator", handler: "moderate" },
-            .{ method: .Post, pattern: "/reports/{id}", name: "report_post", handler: "report_post" },
-            .{ method: .Post, pattern: "/session", name: "session_change", handler: "session_change" },
-        ],
-    }
-}
-
-priv fn form_value(req: http.Request, name: str) -> Option<str> {
-    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return .None
-    let pairs = http.parse_query_pairs(text) ?? return .None
-    let found: Option<str> = .None
-    for pair in pairs {
-        if pair.0 == name {
-            if found is .Some { return .None }
-            found = .Some(pair.1.clone())
-        }
-    }
-    found
-}
-
-priv fn member_id(req: http.Request) -> Option<i64> {
-    vamp_web.positive_id(req.param(0) ?? "")
-}
-
-/// Browser cookies cross local ports. Read only this application's session.
-priv fn coven_cookie(cookies: str) -> Option<str> fails { vamp_web.SessionError } {
-    let selected: Option<str> = .None
-    for part in cookies.split(";") {
-        let value = part.trim().strip_prefix("coven_session=") ?? continue
-        if selected is .Some { fail .Denied }
-        selected = vamp_web.session_handle("vamp_session=$value")?
-    }
-    selected
-}
-
 priv fn submit(req: http.Request, action: str, visit: Visitor, shared: bool, now: i64) -> http.Response
     needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let viewer = identity(visit)

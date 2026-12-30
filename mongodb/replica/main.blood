@@ -62,7 +62,12 @@ priv fn test_replica(instance: str) -> u8
     cmd.env = .Some(env)
     std.sys.Stdio.write_out("Testing disposable MongoDB 8.0 replica set at 127.0.0.1:$port\n")?
     let result = std.sys.Process.run_status(cmd)?
-    if result.status is .Code { code } { return code }
+    if result.status != .Code(0) { return 1 }
+    cmd.cwd = "../.."
+    cmd.args = ["run", "mongodb/http/build/main.blood", "--", "--test"]
+    cmd.timeout_ns = 480_000_000_000
+    let http_tests = std.sys.Process.run_status(cmd)?
+    if http_tests.status is .Code { code } { return code }
     1
 }
 

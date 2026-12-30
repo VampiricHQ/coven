@@ -1,0 +1,141 @@
+namespace coven
+
+priv const RELEASE_BUILD: bool = false
+
+priv fn local_uri(target: str) -> str fails { vamp_mongodb.Error } {
+    let text = target.strip_prefix("mongo:") ?? fail vamp_mongodb.Error.Configuration
+    let port = std.num.parse_u16(text) ?? fail vamp_mongodb.Error.Configuration
+    if port == 0 || text != "$port" { fail .Configuration }
+    "mongodb://127.0.0.1:$port/?directConnection=true&replicaSet=vamp_preflight&readConcernLevel=majority&w=majority&journal=true&retryWrites=false&serverSelectionTimeoutMS=5000&socketTimeoutMS=5000"
+}
+
+priv fn check_replica() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let info = vamp_mongodb.Session.info()?
+    if info.replica != "vamp_preflight" || info.hosts != ["127.0.0.1:27017"] ||
+       info.primary != info.hosts[0] || info.wire_version != 25 || !info.majority ||
+       !info.journal || info.retry_writes || info.read_level != "majority" { fail .Configuration }
+}
+
+priv fn prepare() -> i64 needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(false) } {
+        check_replica()?
+        coven_mongo.prepare()?
+    }
+}
+
+priv fn database_ready() -> bool needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(false) } {
+        check_replica()?
+        coven_mongo.ready()?
+    }
+}
+
+priv fn verify() -> bool needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(true) } {
+        check_replica()?
+        let ok = coven_mongo.verify_journey()?
+        vamp_mongodb.Session.commit()?
+        ok
+    }
+}
+
+priv fn action_workers(config: AppConfig, table: RouteTable, count: u64, queue: std.sync.Channel<vamp_server.ActionJob>)
+    needs { std.tasks.Tasks, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0u64..count {
+            let task = fork {
+                provide { Application(config, table) } { vamp_server.handle_actions(queue) }
+            }
+            tasks.push_linear(move task)
+        }
+        for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
+    }
+}
+
+priv fn serve(port: u16, limits: vamp_web.ServerLimits, signals: std.sys.SignalWatcher)
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+            std.sys.Signals, std.sys.Fs, std.sys.Env, std.tasks.Tasks, vamp_mongodb.Clients, vamp_mongodb.Native }
+    fails { std.sys.IoError, http.RouteConflict, vamp_mongodb.Error } {
+    if !database_ready()? { fail vamp_mongodb.Error.Configuration }
+    let profile = app_profile(false) ?? fail vamp_mongodb.Error.Configuration
+    let assets = vamp_server.load_assets(".", std.sys.Env.var("VAMP_ASSET_SOURCE") == .Some("1"))
+        ?? fail std.sys.io(.Invalid, "static assets")
+    let pool = http.WorkerPool.new(.{workers: limits.workers, offload: .{max_in_flight: limits.max_in_flight}})
+        ?? fail std.sys.io(.Invalid, "worker pool")
+    defer pool.release()
+    let queue = std.sync.Channel.new<vamp_server.ActionJob>(limits.workers)
+    defer queue.close_drain(vamp_server.discard_action)
+    let table = app_routes(false)
+    let (server, handle) = vamp_server.bind(.{port, drain_ms: limits.drain_ms})?
+    defer handle.release()
+    let config = AppConfig {host: "127.0.0.1:${handle.port()}", css: assets.stylesheet.clone(),
+        assets: move assets, environment: profile.environment, workers: true}
+    provide { Application(config, table), http.Exchange.FromApp, vamp_server.Guarded(profile),
+              http.SseHub.None, http.Ticker.None, http.PipeLane.None, vamp_server.ActionWorkers(queue) } {
+        scope {
+            let owner = fork { action_workers(config, table, limits.workers, queue) }
+            defer std.tasks.Task.join_ok(move owner)
+            defer queue.close()
+            vamp_server.serve_workers(move server, signals, pool, .Some(limits))?
+        }
+    }
+}
+
+priv fn run(args: [str])
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+            std.sys.Signals, std.sys.Fs, std.sys.Env, std.tasks.Tasks, vamp_mongodb.Native, BuildInfo }
+    fails { std.sys.IoError, http.RouteConflict, vamp_mongodb.Error } {
+    if args.len() == 4 && args[0] == "db" && args[2] == "--database" {
+        provide { vamp_mongodb.Pooled(local_uri(args[3])?, "coven_http", 1) } {
+            if args[1] == "prepare" {
+                let version = std.json.encode(server_version(local_uri(args[3])?)?)
+                let applied = prepare()?
+                std.sys.Stdio.write_out_no_sigpipe("{\"provider\":\"mongodb\",\"applied\":$applied,\"version\":$version}\n")?
+                return
+            }
+            if args[1] == "verify" && verify()? {
+                std.sys.Stdio.write_out_no_sigpipe("{\"provider\":\"mongodb\",\"verified\":true}\n")?
+                return
+            }
+            fail vamp_mongodb.Error.Configuration
+        }
+    }
+    if args.len() < 3 || args[0] != "server" || args[1] != "--database" { fail vamp_mongodb.Error.Configuration }
+    let uri = local_uri(args[2])?
+    let port: Option<u16> = .None
+    let workers: Option<u64> = .None
+    let i = 3u64
+    while i < args.len() {
+        if i + 1 == args.len() { fail vamp_mongodb.Error.Configuration }
+        if args[i] == "--port" && port is .None {
+            port = .Some(std.num.parse_u16(args[i+1]) ?? fail vamp_mongodb.Error.Configuration)
+        } else if args[i] == "--workers" && workers is .None {
+            workers = .Some(std.num.parse_u64(args[i+1]) ?? fail vamp_mongodb.Error.Configuration)
+        } else { fail vamp_mongodb.Error.Configuration }
+        i += 2
+    }
+    let limits = vamp_web.server_limits(workers, .None, .None, .None) ?? fail vamp_mongodb.Error.Configuration
+    if limits.workers > std.num.max<u64>(1, http.WorkerPool.max_workers() / 2) { fail vamp_mongodb.Error.Configuration }
+    // The native driver creates monitor threads. They must inherit the blocked signal mask.
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
+    provide { vamp_mongodb.Pooled(uri, "coven_http", limits.workers.to_u32()) } { serve(port ?? 3000, limits, signals)? }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Random.Live, std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.PoolTasks, vamp_mongodb.Native, BuildInfo } {
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        try {
+            run(std.os.args())?
+            0u8
+        } catch {
+            _ => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("Coven MongoDB command failed. Check the disposable replica and prepared schema.\n")?
+                1u8
+            },
+        }
+    }
+}

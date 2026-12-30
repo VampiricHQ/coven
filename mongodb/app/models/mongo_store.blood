@@ -22,20 +22,24 @@ pub struct Post { world: i64, id: i64, author: i64, name: str, body: str }
 pub struct Feed { total: u64, posts: Vec<Post> }
 
 pub fn seed_sandbox(world: i64) needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
-    if world <= 0 { fail .Configuration }
     provide { vamp_mongodb.Checkout(true) } {
-        for (id, name) in [(11i64, "Mira"), (22i64, "Sol"), (33i64, "Ren")] {
-            let member = Member { world, id, name: name.clone() }
-            vamp_mongodb.Session.insert("members", "$world:$id", value(member)?)?
-        }
-        for high in [22i64, 33i64] {
-            let pair = Friendship { world, low: 11, high, requester: 11, accepted: high == 33 }
-            vamp_mongodb.Session.insert("friendships", "$world:11:$high", value(pair)?)?
-        }
-        let post = Post { world, id: 42, author: 11, name: "Mira", body: "Meet at moonrise" }
-        vamp_mongodb.Session.insert("posts", "$world:42", value(post)?)?
+        seed(world)?
         vamp_mongodb.Session.commit()?
     }
+}
+
+priv fn seed(world: i64) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if world <= 0 { fail .Configuration }
+    for (id, name) in [(11i64, "Mira"), (22i64, "Sol"), (33i64, "Ren")] {
+        let member = Member { world, id, name: name.clone() }
+        vamp_mongodb.Session.insert("members", "$world:$id", value(member)?)?
+    }
+    for high in [22i64, 33i64] {
+        let pair = Friendship { world, low: 11, high, requester: 11, accepted: high == 33 }
+        vamp_mongodb.Session.insert("friendships", "$world:11:$high", value(pair)?)?
+    }
+    let post = Post { world, id: 42, author: 11, name: "Mira", body: "Meet at moonrise" }
+    vamp_mongodb.Session.insert("posts", "$world:42", value(post)?)?
 }
 
 priv fn pair_key(r: Request) -> str {
@@ -136,19 +140,24 @@ pub fn visible_posts(viewer: Viewer, id: Option<i64>) -> Feed
 
 pub fn publish(viewer: Viewer, text: str) -> i64
     needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(true) } {
+        let id = insert_post(viewer, text)?
+        vamp_mongodb.Session.commit()?
+        id
+    }
+}
+
+priv fn insert_post(viewer: Viewer, text: str) -> i64 needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
     let body = text.trim()
     if body.is_empty() || body.len() > 500 || body.contains("\0") { fail .Document }
     let world = viewer.world
     let author = viewer.member
-    provide { vamp_mongodb.Checkout(true) } {
-        let member = record<Member>("members", "$world:$author")? ?? fail vamp_mongodb.Error.InvalidKey
-        let scope = json("{\"value.world\":$world}")?
-        let last = rows<Post>("posts", scope, [.{field: "id", descending: true}], 0, 1)?
-        if !last.is_empty() && last[0].id == std.i64.MAX { fail .Write }
-        let id = if last.is_empty() { 42i64 } else { last[0].id + 1 }
-        let post = Post { world, id, author, name: member.name, body: body.clone() }
-        vamp_mongodb.Session.insert("posts", "$world:$id", value(post)?)?
-        vamp_mongodb.Session.commit()?
-        id
-    }
+    let member = record<Member>("members", "$world:$author")? ?? fail vamp_mongodb.Error.InvalidKey
+    let scope = json("{\"value.world\":$world}")?
+    let last = rows<Post>("posts", scope, [.{field: "id", descending: true}], 0, 1)?
+    if !last.is_empty() && last[0].id == std.i64.MAX { fail .Write }
+    let id = if last.is_empty() { 42i64 } else { last[0].id + 1 }
+    let post = Post { world, id, author, name: member.name, body: body.clone() }
+    vamp_mongodb.Session.insert("posts", "$world:$id", value(post)?)?
+    id
 }

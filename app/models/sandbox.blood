@@ -2,19 +2,6 @@ namespace coven
 
 @derive(sql.Row, Copy)
 priv struct VisitorId { id: i64 }
-@derive(sql.Row)
-priv struct Visitor {
-    id: i64, handle: str, token: str, member: i64, shared: i64, deadline: i64,
-}
-
-priv fn identity(visit: Visitor) -> Viewer {
-    if visit.shared == 1 {
-        Viewer { world: 0, member: visit.id + 1000 }
-    } else {
-        Viewer { world: visit.id, member: visit.member }
-    }
-}
-
 priv fn nonce() -> str needs { std.sys.Random } fails { sql.Error } {
     let bytes = std.sys.Random.bytes(32) ?? fail sql.Error.Internal
     std.enc.hex_str(bytes)

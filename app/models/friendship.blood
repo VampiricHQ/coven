@@ -1,13 +1,5 @@
 namespace coven
 
-@derive(Copy)
-priv struct Viewer { world: i64, member: i64 }
-
-@derive(sql.Row)
-priv struct Contact {
-    id: i64, name: str, requester: i64, accepted: i64,
-}
-
 priv fn circle(viewer: Viewer) -> Vec<Contact> needs { sql.Db } fails { sql.Error } {
     let id = viewer.member
     sql"SELECT m.id, m.name, COALESCE(f.requester,0) AS requester, COALESCE(f.accepted,0) AS accepted

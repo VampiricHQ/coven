@@ -1,6 +1,6 @@
 # Coven
 
-[MongoDB model and native replica tests](mongodb/README.md) run separately from the SQL server. See the [shared playground guide](PLAYGROUND.md) for moderation and limits.
+The optional [MongoDB 8.0 HTTP build](mongodb/README.md) runs the private circle with a native driver. See [provider coverage](docs/compatibility.md) and the [shared playground guide](PLAYGROUND.md) for features and limits.
 
 A small vampire social network built with [Vampiric Web](https://github.com/maplepreneur/vampiric-web) and Blood 0.0.24. Switch between three fictional friends, write a note, then see who can read it as friendships change. The feed, count and individual pages use the same database rule.
 

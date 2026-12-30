@@ -1,0 +1,37 @@
+namespace coven
+
+@derive(Copy)
+priv struct Viewer { world: i64, member: i64 }
+
+@derive(sql.Row)
+priv struct Contact {
+    id: i64, name: str, requester: i64, accepted: i64,
+}
+
+@derive(sql.Row)
+priv struct Post { id: i64, author: i64, name: str, body: str }
+
+@derive(sql.Row)
+priv struct Visitor {
+    id: i64, handle: str, token: str, member: i64, shared: i64, deadline: i64,
+}
+
+priv fn identity(visit: Visitor) -> Viewer {
+    if visit.shared == 1 {
+        Viewer { world: 0, member: visit.id + 1000 }
+    } else {
+        Viewer { world: visit.id, member: visit.member }
+    }
+}
+
+@derive(Copy, sql.Row)
+priv struct DemoCycle { slot: i64, generation: i64, deadline: i64 }
+
+priv fn cycle_caption(cycle: DemoCycle) -> html.Html {
+    let time = std.time.format_rfc3339(.{ ns: cycle.deadline * 1_000_000_000 })
+    let effect = if cycle.slot == 0 { "Clears shared notes, friendships, blocks and reports." } else { "Restores the original circle and post 42, removing your private notes and friendship changes." }
+    html"""
+        <p class="reset-time">Next reset <time datetime="$time">$time</time> · generation ${cycle.generation}.
+          $effect</p>
+        """
+}

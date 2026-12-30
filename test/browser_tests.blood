@@ -1,0 +1,89 @@
+namespace coven
+
+priv struct Browser { cookie: str, token: str }
+
+priv fn html_body(res: http.Response) -> str {
+    if res.body is .Text(text) { return text.clone() }
+    ""
+}
+
+priv fn form_token(res: http.Response) -> str {
+    let field = html_body(res).split_once("name=\"token\" value=\"") ?? return ""
+    (field.after.split_once("\"") ?? return "").before.clone()
+}
+
+priv fn visit_home() -> Browser needs { http.App, std.r#test.Asserts } {
+    let page = http.call(.Get, "/")
+    vamp_web.assert_status("GET", "/", 200, page.status)
+    assert page.headers.contains("private, no-store")
+    let cookie = (page.headers.split_once("Set-Cookie: ") ?? return Browser { cookie: "", token: "" }).after
+    let pair = cookie.split_once(";") ?? return Browser { cookie: "", token: "" }
+    Browser { cookie: "Cookie: ${pair.before}\r\n", token: form_token(page) }
+}
+
+priv fn browser_post(mut user: Browser, path: str, form: str, expected: u16 = 303) -> str
+    needs { http.App, std.r#test.Asserts } {
+    let headers = "${user.cookie}Origin: http://localhost\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let res = http.call(.Post, path, headers, "token=${user.token}&$form")
+    vamp_web.assert_status("POST", path, expected, res.status)
+    if expected != 303 { return "" }
+    assert res.headers.contains("Location: /")
+    let page = http.call(.Get, "/", user.cookie)
+    vamp_web.assert_status("GET", "/", 200, page.status)
+    user.token = form_token(page)
+    html_body(page)
+}
+
+priv fn exercise_private_circle() needs { http.App, std.r#test.Asserts } {
+    let a = visit_home()
+    let b = visit_home()
+    assert !a.token.is_empty() && !a.cookie.is_empty() && a.cookie != b.cookie
+    let mira = a.clone()
+    assert http.call(.Get, "/posts/42", a.cookie).status == 200
+    assert !browser_post(mut a, "/session", "action=character&who=22").contains("Meet at moonrise")
+    assert http.call(.Get, "/posts/42", a.cookie).status == 404
+    assert http.call(.Get, "/posts/88", a.cookie).status == 404
+    let _ = browser_post(mut mira, "/friends/22", "action=accept", 403)
+    assert browser_post(mut a, "/friends/11", "action=accept").contains("Meet at moonrise")
+    assert http.call(.Get, "/posts/42", a.cookie).status == 200
+    assert !browser_post(mut b, "/session", "action=character&who=22").contains("Meet at moonrise")
+    let _ = browser_post(mut a, "/session", "action=character&who=11")
+    let _ = browser_post(mut a, "/friends/22", "action=remove")
+    let _ = browser_post(mut a, "/session", "action=character&who=22")
+    assert http.call(.Get, "/posts/42", a.cookie).status == 404
+    assert browser_post(mut a, "/posts", "body=%3Cb%3Ehello%3C%2Fb%3E").contains("&lt;b&gt;hello&lt;/b&gt;")
+    assert http.call(.Get, "/posts/43", b.cookie).status == 404
+    let _ = browser_post(mut a, "/session", "action=reset")
+    assert http.call(.Get, "/posts/43", a.cookie).status == 404
+    assert http.call(.Post, "/posts", a.cookie, "body=untrusted").status == 403
+}
+
+priv fn post_at_once(actor: Browser, body: str, waiting: std.sync.Channel<bool>, go: std.sync.Channel<bool>)
+    -> u16 needs { http.App } {
+    let headers = "${actor.cookie}Origin: http://localhost\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let _ = waiting.send(true)
+    if !(go.recv_timeout(10_000_000_000) is .Ok(true)) { return 0 }
+    http.call(.Post, "/posts", headers, "token=${actor.token}&body=$body").status
+}
+
+priv fn exercise_concurrent_posts() needs { http.App, std.r#test.Asserts, std.tasks.Tasks } {
+    let actor = visit_home()
+    let waiting = std.sync.Channel.new<bool>(2)
+    let go = std.sync.Channel.new<bool>(2)
+    defer waiting.release()
+    defer go.release()
+    scope {
+        let left = fork { post_at_once(actor, "First", waiting, go) }
+        let right = fork { post_at_once(actor, "Second", waiting, go) }
+        let first = waiting.recv_timeout(5_000_000_000)
+        let second = waiting.recv_timeout(5_000_000_000)
+        let _ = go.send(true)
+        let _ = go.send(true)
+        let one = std.tasks.Task.join_ok(move left)
+        let two = std.tasks.Task.join_ok(move right)
+        assert first is .Ok(true) && second is .Ok(true)
+        assert one == 303 && two == 303
+    }
+    let posts = html_body(http.call(.Get, "/", actor.cookie))
+    assert posts.contains("First") && posts.contains("Second")
+}

@@ -1,0 +1,51 @@
+namespace coven
+
+test "MongoDB boot uses the strict loopback replica port and refuses file paths" {
+    for candidate in ["", "3000", "mongo:0", "mongo:01", "mongo:65536", "mongo:123?foo", "db.sqlite", "pg:local"] {
+        assert (try local_uri(candidate)) is .Err(.Configuration)
+    }
+    assert local_uri("mongo:12345")?.starts_with("mongodb://127.0.0.1:12345/")
+}
+
+@timeout(ms: 60_000)
+test "Coven forms enforce the same private circle and cookie isolation on MongoDB" {
+    provide { std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vamp_mongodb.Native, BuildInfo } {
+        if std.sys.Env.var("VAMP_TEST_MONGO_PORT") is .None {
+            std.r#test.skip("requires a disposable MongoDB 8.0 replica")
+        }
+        let port = std.sys.Env.var("VAMP_TEST_MONGO_PORT") ?? ""
+        let uri = local_uri("mongo:$port")?
+        let database = "coven_test_${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        assert server_version(uri)?.starts_with("8.0.")
+        provide { vamp_mongodb.Pooled(uri, database, 2), Application(.{}, app_routes(false)) } {
+            assert http.call(.Get, "/ready").status == 503
+            assert prepare()? == 1 && prepare()? == 0
+            assert http.call(.Get, "/ready").status == 200
+            assert !verify()?
+            let reader = visit_home()
+            let _ = browser_post(mut reader, "/session", "action=character&who=22")
+            let _ = browser_post(mut reader, "/friends/11", "action=accept")
+            let _ = browser_post(mut reader, "/session", "action=character&who=11")
+            let _ = browser_post(mut reader, "/friends/22", "action=remove")
+            let _ = browser_post(mut reader, "/session", "action=character&who=22")
+            let _ = browser_post(mut reader, "/session", "action=character&who=33")
+            let _ = browser_post(mut reader, "/session", "action=character&who=22")
+        }
+        provide { vamp_mongodb.Pooled(uri, database, 2), Application(.{}, app_routes(false)) } {
+            assert verify()?
+            exercise_private_circle()
+            assert !verify()?
+            exercise_concurrent_posts()
+            let actor = visit_home()
+            let _ = browser_post(mut actor, "/friends/22", "action=accept", 409)
+            let _ = browser_post(mut actor, "/friends/99", "action=invite", 409)
+            let _ = browser_post(mut actor, "/posts", "body=++", 422)
+            let _ = browser_post(mut actor, "/posts", "body=A&body=B", 422)
+            let _ = browser_post(mut actor, "/session", "action=character&who=99", 409)
+            let _ = browser_post(mut actor, "/session", "action=join", 404)
+            assert http.call(.Get, "/posts/43", actor.cookie).status == 404
+        }
+    }
+}

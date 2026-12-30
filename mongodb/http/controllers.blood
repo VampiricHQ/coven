@@ -1,0 +1,132 @@
+namespace coven
+
+priv fn registered_resources() -> Vec<ResourceRoutes> { [post_routes()] }
+priv fn registered_streams() -> Vec<ReaderStream> { [] }
+
+priv fn nonce() -> str needs { std.sys.Random } fails { vamp_mongodb.Error } {
+    let bytes = std.sys.Random.bytes(32) ?? fail vamp_mongodb.Error.Configuration
+    std.enc.hex_str(bytes)
+}
+
+priv fn show(req: http.Request, action: str, current: coven_mongo.Visit) -> http.Response
+    needs { vamp_mongodb.Session, vamp_web.AssetUrls } fails { vamp_mongodb.Error } {
+    let detail = action == "posts_show"
+    let id: Option<i64> = if detail { .Some(member_id(req) ?? return http.Response.status(404)) } else { .None }
+    let feed = coven_mongo.feed(current, id)?
+    if detail && feed.total == 0 { return http.Response.status(404) }
+    let count = if detail { coven_mongo.feed(current, .None)?.total } else { feed.total }
+    let posts = Vec.new<Post>()
+    for row in feed.posts {
+        posts.push(.{id: row.id, author: row.author, name: row.name.clone(), body: row.body.clone()})
+    }
+    let contacts = Vec.new<Contact>()
+    for item in coven_mongo.contacts(current)? {
+        contacts.push(.{id: item.id, name: item.name.clone(), requester: item.requester, accepted: if item.accepted { 1 } else { 0 }})
+    }
+    let visit = Visitor { id: current.world, handle: current.handle.clone(), token: current.token.clone(),
+        member: current.member, deadline: current.deadline, shared: 0 }
+    let cycle = DemoCycle {slot: current.world, generation: current.generation, deadline: current.refresh}
+    http.Response.html(200, page(visit, contacts, posts, count.to_i64(), detail, false, cycle))
+}
+
+priv fn conflict() -> http.Response {
+    http.Response.text(409, "That choice has changed. Refresh your circle and try again.")
+}
+
+priv fn submit(req: http.Request, action: str, mut visit: coven_mongo.Visit, now: i64) -> http.Response
+    needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error } {
+    let command = form_value(req, "action") ?? ""
+    let redirect = http.Response.empty(303).with_header("Location", "/")
+    if action == "posts_create" {
+        let text = (form_value(req, "body") ?? "").trim()
+        if text.is_empty() || text.len() > 500 || text.contains("\0") {
+            return http.Response.text(422, "Write a note of 1 to 500 bytes.")
+        }
+        coven_mongo.submit_post(visit, text)?
+    } else if action == "friends_change" {
+        if !coven_mongo.submit_friend(visit, member_id(req) ?? 0, command, now)? { return conflict() }
+    } else if action == "session_change" {
+        if command == "join" { return http.Response.status(404) }
+        if command == "reset" {
+            coven_mongo.reset(mut visit, nonce()?, now)?
+            return redirect
+        }
+        let who = vamp_web.positive_id(form_value(req, "who") ?? "") ?? 0
+        if command != "character" || !(who == 11 || who == 22 || who == 33) { return conflict() }
+        visit.member = who
+        visit.token = nonce()?
+    } else {
+        return http.Response.status(404)
+    }
+    coven_mongo.save(mut visit)?
+    redirect
+}
+
+priv fn visit_request(req: http.Request, action: str, session: vamp_web.SessionRequest, handle: str, now: i64) -> http.Response
+    needs { vamp_mongodb.Session, std.sys.Random, vamp_web.AssetUrls } fails { vamp_mongodb.Error } {
+    let found = coven_mongo.load_visit(handle, now)?
+    if found is .Some(current) {
+        let visit = current.clone()
+        if visit.refresh <= now { coven_mongo.reset(mut visit, nonce()?, now)? }
+        if req.method() == .Post {
+            if session.form_token != .Some(visit.token.clone()) { return http.Response.status(403) }
+            return submit(req, action, mut visit, now)?
+        }
+        return show(req, action, visit)?
+    }
+    if req.method() == .Post { return http.Response.status(403) }
+    let visit = coven_mongo.start_visit(nonce()?, nonce()?, now)?
+    let cookie = vamp_web.session_cookie(visit.handle, .{ secure: false, absolute_ms: 7_200_000 })
+        ?? fail vamp_mongodb.Error.Configuration
+    show(req, action, visit)?.with_header("Set-Cookie", cookie.replace("vamp_session=", "coven_session="))
+}
+
+priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> http.Response
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls }
+    fails { vamp_mongodb.Error } {
+    if action == "moderator" || action == "report_post" { return http.Response.status(404) }
+    let session = vamp_server.session_input(req, config.host, false) ?? return http.Response.status(403)
+    let handle = coven_cookie(session.cookie) ?? return http.Response.status(403)
+    if req.method() == .Post && (session.origin != .Some(session.site.clone()) || handle is .None || session.form_token is .None) {
+        return http.Response.status(403)
+    }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    // Only a definite pre-commit write failure can retry. Each attempt starts
+    // a new snapshot and rechecks the current token and permissions.
+    for _ in 0..3 {
+        let result = try {
+            provide { vamp_mongodb.Checkout(true) } {
+                let response = visit_request(req, action, session, handle ?? "", now)?
+                vamp_mongodb.Session.commit()?
+                response
+            }
+        }
+        match move result {
+            .Ok(response) => return response.clone(),
+            .Err(.Write) => continue,
+            .Err(error) => fail error,
+        }
+    }
+    fail .Busy
+}
+
+priv layer Handlers.Mongo: Handlers needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock, vamp_web.AssetUrls } {
+    fn ready(_config: AppConfig) -> bool { database_ready() ?? false }
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
+        if resource != "Post" { return http.Response.status(404) }
+        let response = dispatch_posts(req, action, config) ?? http.Response.status(503)
+        response.with_header("Cache-Control", "private, no-store").with_header("X-Frame-Options", "DENY")
+    }
+}
+
+priv layer Application(config: AppConfig, table: RouteTable): http.App
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut router, table, config.workers)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        provide { vamp_web.AssetUrls.From(config.assets.manifest), Handlers.Mongo } {
+            handle_request(req, config, table)
+        }
+    }
+}

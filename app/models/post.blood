@@ -1,8 +1,5 @@
 namespace coven
 
-@derive(sql.Row)
-priv struct Post { id: i64, author: i64, name: str, body: str }
-
 /// Direct URLs, list queries and the total must share the same access predicate.
 priv fn visible_posts_scope(viewer: Viewer, id: Option<i64>) -> sql.Query {
     let actor = viewer.member
