@@ -35,6 +35,8 @@ tmp/coven server --database hc://127.0.0.1:4950 --port 3102 --workers 2
 
 ## Verify a restart
 
+To rehearse recovery into a fresh directory, follow the [offline backup and restore guide](restore.md).
+
 Open [Coven](http://127.0.0.1:3102/) in a fresh browser profile for each mode. Switch to Sol. [Post 42](http://127.0.0.1:3102/posts/42) should return 404. Accept Mira’s request and check the post again after restarting. Then switch to Mira and remove Sol. Sol should lose access on both the feed and direct link. Ren should retain access.
 
 For a restart, stop the app first, then its database server if present. Relaunch in reverse order with the same paths and browser cookie. Keep the closed journal with its entire `.head` directory. If a write loses its reply, check the saved state before retrying. These [recovery checks](https://github.com/maplepreneur/hemocortex/blob/387212a8cbf6cbb9de03fe8e026c143fd2f4fe69/spec/crash-evidence.md) do not establish hardware power-loss safety.
