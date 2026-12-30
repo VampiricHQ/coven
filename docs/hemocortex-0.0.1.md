@@ -4,7 +4,7 @@ Hemocortex is experimental. SQLite remains the default. The [application checks]
 
 That release checkout uses [adapter `80f44d0`](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7) and [engine `860d7cd`](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab).
 
-The current [development lockfile](../package.lock) pins [adapter `6f7f7bc`](https://github.com/VampiricHQ/vamp_hemocortex/tree/6f7f7bc57bc3c814ec057a7799df56be6ad95093) and [engine `bc7a0a4`](https://github.com/VampiricHQ/hemocortex/tree/bc7a0a4cf82acad02de6f2f0d74998df6f2be4f8).
+The current [development lockfile](../package.lock) pins [adapter `e440c7b`](https://github.com/VampiricHQ/vamp_hemocortex/tree/e440c7b5fa0facdc56bd00320d9c1c233c52d1c5) and [engine `8e4941a`](https://github.com/VampiricHQ/hemocortex/tree/8e4941aaa28e315a5ee8b3b8ddea7110126b360c).
 
 In both embedded mode and the [bundled server](../lib/standalone/package.blood), read-only transactions that start at the same commit share one snapshot. An open reader keeps its original view when a writer commits. Both builds retain the incremental index and foreign key checks during batch inserts and replay. The adapter can wait up to 120 ms in total requested delays when an immediate writer is busy before starting. It never replays an application write or commit.
 
