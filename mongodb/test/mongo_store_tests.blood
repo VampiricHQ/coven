@@ -1,0 +1,79 @@
+namespace coven_mongo
+
+priv fn request(action: str, key: str, actor: i64, other: i64, second: i64) -> Request {
+    Request { world: 1, member: actor, other, action: action.clone(), key: key.clone(), second }
+}
+
+test "ordered friendship keys and requester policy are independent of argument order" {
+    let accept = request("accept", "Accept", 22, 11, 3)
+    let own = request("accept", "Self", 11, 22, 3)
+    assert pair_key(accept) == "1:11:22" && pair_key(own) == pair_key(accept)
+    let pending = Friendship { world: 1, low: 11, high: 22, requester: 11, accepted: false }
+    assert can_accept(pending, accept) && !can_accept(pending, own)
+    pending.accepted = true
+    assert !can_accept(pending, accept)
+}
+
+priv fn visible(world: i64, sol: bool)
+    needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    for member in [11i64, 22i64, 33i64] {
+        let viewer = Viewer { world, member }
+        let feed = visible_posts(viewer, .None)?
+        let direct = visible_posts(viewer, .Some(42))?
+        let missing = visible_posts(viewer, .Some(999))?
+        assert missing.total == 0 && missing.posts.is_empty()
+        assert feed == direct
+        if member == 22 && !sol {
+            assert direct == missing
+        } else {
+            assert feed.total == 1 && feed.posts.len() == 1
+            let post = feed.posts[0]
+            assert post.id == 42 && post.author == 11 && post.name == "Mira" && post.body == "Meet at moonrise"
+        }
+    }
+}
+
+priv fn exercise() needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    seed_sandbox(1)?
+    seed_sandbox(2)?
+    let accept = request("accept", "Accept", 22, 11, 3)
+    let remove = request("remove", "Remove", 11, 22, 4)
+    visible(1, false)?
+    assert !friendship(request("accept", "Self", 11, 22, 3))?
+    assert !friendship(request("invite", "Missing", 11, 99, 3))?
+    assert friendship(accept)?
+    assert friendship(accept)?
+    assert (try friendship(request("invite", "Accept", 11, 22, 3))) is .Err(.InvalidKey)
+    visible(1, true)?
+    visible(2, false)?
+    provide { vamp_mongodb.Checkout(true) } {
+        assert change(remove)?
+        let staged = page(.{world: 1, member: 22}, .None)?
+        assert staged.total == 0
+        vamp_mongodb.Session.rollback()?
+    }
+    visible(1, true)?
+    assert friendship(remove)?
+    visible(1, false)?
+    assert friendship(remove)?
+    assert friendship(accept)?
+    visible(1, false)?
+    let viewer = Viewer { world: 2, member: 22 }
+    assert publish(viewer, "  Second world  ")? == 43
+    let feed = visible_posts(viewer, .None)?
+    assert feed.total == 1 && feed.posts[0].body == "Second world"
+    assert (try publish(viewer, "   ")) is .Err(.Document)
+}
+
+priv fn after_reopen() needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    visible(1, false)?
+    provide { vamp_mongodb.Checkout(false) } {
+        let filter = json(r#"{"value.world":1}"#)?
+        let events = rows<Event>("events", filter, [.{field: "second"}], 0, 10)?
+        assert events.len() == 2 && events[0].kind == "Accepted" && events[1].kind == "Removed"
+        let remaining = rows<Friendship>("friendships", filter, [.{field: "low"}], 0, 10)?
+        assert remaining.len() == 1 && remaining[0].accepted && remaining[0].high == 33
+        assert vamp_mongodb.Session.get("receipts", "1:Self")? is .None
+        assert vamp_mongodb.Session.get("receipts", "1:Missing")? is .None
+    }
+}

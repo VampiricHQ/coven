@@ -1,0 +1,11 @@
+namespace coven_mongo
+
+pub fn install_indexes() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let ids: Vec<vamp_mongodb.Order> = [.{field: "world"}, .{field: "id"}]
+    vamp_mongodb.Session.index("members", "member", ids, true)?
+    vamp_mongodb.Session.index("posts", "post", ids, true)?
+    vamp_mongodb.Session.index("posts", "by_author", [.{field: "world"}, .{field: "author"}, .{field: "id", descending: true}], false)?
+    vamp_mongodb.Session.index("friendships", "ordered_pair", [.{field: "world"}, .{field: "low"}, .{field: "high"}], true)?
+    vamp_mongodb.Session.index("friendships", "by_high", [.{field: "world"}, .{field: "high"}, .{field: "low"}], false)?
+    vamp_mongodb.Session.index("events", "timeline", [.{field: "world"}, .{field: "second"}], false)?
+}

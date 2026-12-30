@@ -1,0 +1,154 @@
+namespace coven_mongo
+
+@derive(Copy)
+pub struct Viewer { world: i64, member: i64 }
+
+@derive(std.Json)
+priv struct Member { world: i64, id: i64, name: str }
+
+@derive(std.Json, Copy)
+priv struct Friendship { world: i64, low: i64, high: i64, requester: i64, accepted: bool }
+
+@derive(std.Json, Eq)
+pub struct Request { world: i64, member: i64, other: i64, action: str, key: str, second: i64 }
+
+@derive(std.Json)
+priv struct Event { world: i64, low: i64, high: i64, kind: str, second: i64 }
+
+@derive(std.Json, Eq)
+pub struct Post { world: i64, id: i64, author: i64, name: str, body: str }
+
+@derive(Eq)
+pub struct Feed { total: u64, posts: Vec<Post> }
+
+pub fn seed_sandbox(world: i64) needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    if world <= 0 { fail .Configuration }
+    provide { vamp_mongodb.Checkout(true) } {
+        for (id, name) in [(11i64, "Mira"), (22i64, "Sol"), (33i64, "Ren")] {
+            let member = Member { world, id, name: name.clone() }
+            vamp_mongodb.Session.insert("members", "$world:$id", value(member)?)?
+        }
+        for high in [22i64, 33i64] {
+            let pair = Friendship { world, low: 11, high, requester: 11, accepted: high == 33 }
+            vamp_mongodb.Session.insert("friendships", "$world:11:$high", value(pair)?)?
+        }
+        let post = Post { world, id: 42, author: 11, name: "Mira", body: "Meet at moonrise" }
+        vamp_mongodb.Session.insert("posts", "$world:42", value(post)?)?
+        vamp_mongodb.Session.commit()?
+    }
+}
+
+priv fn pair_key(r: Request) -> str {
+    if r.member < r.other { "${r.world}:${r.member}:${r.other}" } else { "${r.world}:${r.other}:${r.member}" }
+}
+
+priv fn can_accept(f: Friendship, r: Request) -> bool {
+    !f.accepted && f.requester == r.other && r.member != r.other
+}
+
+priv fn change(r: Request) -> bool needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let world = r.world
+    if r.key.is_empty() || r.key.len() > 128 || r.second < 0 { fail .InvalidKey }
+    let key = "$world:${r.key}"
+    if record<Request>("receipts", key)? is .Some(saved) {
+        if saved != r { fail .InvalidKey }
+        return true
+    }
+    if r.member == r.other || r.other <= 0 || r.member <= 0 || world < 0 { return false }
+    if world == 0 && (r.member <= 1000 || r.other <= 1000) { return false }
+    for id in [r.member, r.other] {
+        if vamp_mongodb.Session.get("members", "$world:$id")? is .None { return false }
+    }
+    let pair = pair_key(r)
+    let low = if r.member < r.other { r.member } else { r.other }
+    let high = if r.member < r.other { r.other } else { r.member }
+    let existing = record<Friendship>("friendships", pair)?
+    let kind = match r.action {
+        "invite" => {
+            if existing is .Some { return false }
+            let edge = Friendship { world, low, high, requester: r.member, accepted: false }
+            vamp_mongodb.Session.insert("friendships", pair, value(edge)?)?
+            "Invited"
+        },
+        "accept" => {
+            let edge = existing ?? return false
+            if !can_accept(edge, r) { return false }
+            edge.accepted = true
+            vamp_mongodb.Session.put("friendships", pair, value(edge)?)?
+            "Accepted"
+        },
+        "remove" => {
+            if existing is .None { return false }
+            vamp_mongodb.Session.delete("friendships", pair)?
+            "Removed"
+        },
+        _ => return false
+    }
+    let event = Event { world, low, high, kind, second: r.second }
+    vamp_mongodb.Session.insert("events", key, value(event)?)?
+    vamp_mongodb.Session.insert("receipts", key, value(r)?)?
+    true
+}
+
+pub fn friendship(r: Request) -> bool needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(true) } {
+        let accepted = change(r)?
+        vamp_mongodb.Session.commit()?
+        accepted
+    }
+}
+
+// Resolve the actual friendship edges inside the same read snapshot as the
+// posts. No per-post reader list exists that could go stale after a removal.
+priv fn page(viewer: Viewer, id: Option<i64>) -> Feed needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let actor = viewer.member
+    let world = viewer.world
+    let feed = Feed { total: 0, posts: [] }
+    if vamp_mongodb.Session.get("members", "$world:$actor")? is .None { return feed }
+    let scope = json("{\"value.world\":$world,\"value.accepted\":true,\"$$or\":[{\"value.low\":$actor},{\"value.high\":$actor}]}")?
+    let authors: Vec<i64> = [actor]
+    let offset = 0u64
+    loop {
+        let edges = rows<Friendship>("friendships", scope, [.{field: "low"}, .{field: "high"}], offset, 100)?
+        for edge in edges { authors.push(if edge.low == actor { edge.high } else { edge.low }) }
+        if edges.len() < 100 { break }
+        offset += 100
+    }
+    let one = if id is .Some(n) { ",\"value.id\":$n" } else { "" }
+    let filter = json("{\"value.world\":$world,\"value.author\":{\"$$in\":${std.json.encode(authors)}}$one}")?
+    loop {
+        let posts = rows<Post>("posts", filter, [.{field: "id", descending: true}], feed.total, 100)?
+        feed.total += posts.len()
+        for post in posts { if feed.posts.len() < 50 { feed.posts.push(post.clone()) } }
+        if posts.len() < 100 { break }
+    }
+    feed
+}
+
+pub fn visible_posts(viewer: Viewer, id: Option<i64>) -> Feed
+    needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(true) } {
+        let found = page(viewer, id)?
+        vamp_mongodb.Session.commit()?
+        found
+    }
+}
+
+pub fn publish(viewer: Viewer, text: str) -> i64
+    needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    let body = text.trim()
+    if body.is_empty() || body.len() > 500 || body.contains("\0") { fail .Document }
+    let world = viewer.world
+    let author = viewer.member
+    provide { vamp_mongodb.Checkout(true) } {
+        let member = record<Member>("members", "$world:$author")? ?? fail vamp_mongodb.Error.InvalidKey
+        let scope = json("{\"value.world\":$world}")?
+        let last = rows<Post>("posts", scope, [.{field: "id", descending: true}], 0, 1)?
+        if !last.is_empty() && last[0].id == std.i64.MAX { fail .Write }
+        let id = if last.is_empty() { 42i64 } else { last[0].id + 1 }
+        let post = Post { world, id, author, name: member.name, body: body.clone() }
+        vamp_mongodb.Session.insert("posts", "$world:$id", value(post)?)?
+        vamp_mongodb.Session.commit()?
+        id
+    }
+}
