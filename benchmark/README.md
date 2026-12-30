@@ -97,7 +97,7 @@ The import stores the last contiguous fixture post ID in `post_heads` with the s
 
 To replay the larger fixture, use a fresh trial directory and change the fixture generator arguments above to `--fixture coven scored`. The initial export has 260,000 rows, comprising 10,000 members, 20,000 friendships and 230,000 posts. Keep the same private roster precautions as for the quick trial.
 
-Hemocortex applies its [row and memory limits](https://github.com/VampiricHQ/hemocortex/blob/4e07c238b1190094b04fd7dcc5ac42a7da5bd6d0/spec/reads.md#limits) before pagination. The [SQL exporter](export.blood) reads a single snapshot in primary-key ranges of 1,024 member or post IDs and 64 lower friendship IDs. It checks for foreign worlds and keys outside those ranges, verifies contiguous member and post IDs and checks the final publication counter. An error stops the export before it emits any rows.
+Hemocortex applies its [row and memory limits](https://github.com/VampiricHQ/hemocortex/blob/bc7a0a4cf82acad02de6f2f0d74998df6f2be4f8/spec/reads.md#limits) before pagination. The [SQL exporter](export.blood) reads a single snapshot in primary-key ranges of 1,024 member or post IDs and 64 lower friendship IDs. It checks for foreign worlds and keys outside those ranges, verifies contiguous member and post IDs and checks the final publication counter. An error stops the export before it emits any rows.
 
 The protocol allows 20 blocks in quick mode and 100,000 blocks in scored mode, with up to ten invitations and ten publications per block. The scored bounds therefore allow 1,020,000 friendships and 1,230,000 posts. These bounds describe what the exporter accepts. Use the harness to verify exact contents against the actual trace.
 
