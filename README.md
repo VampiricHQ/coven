@@ -31,6 +31,8 @@ tmp/bin/coven server --database tmp/demo.sqlite3 --port 3000 --workers 2
 
 ## Try Hemocortex
 
+See the [Hemocortex 0.0.1 guide](docs/hemocortex-0.0.1.md) for pinned revisions and restart checks.
+
 Build the native app as above. Stop the previous HTTP server before reusing its port. To embed the engine, use a new `.hcx` file. All HTTP workers share one journal owner.
 
 ```sh
