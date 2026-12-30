@@ -2,9 +2,10 @@ namespace coven
 
 // This is the README path, including the actual command-line migrations,
 // two HTTP workers and the session cookie that outlives both processes.
-priv fn tutorial_build(entry: str, binary: str) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+priv fn tutorial_build(entry: str, binary: str, slot: str = "coven-tutorial")
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let cmd = std.sys.command("blood")
-    cmd.args = ["build", entry.clone(), "--frozen", "--release", "--slot", "coven-tutorial", "-o", binary.clone()]
+    cmd.args = ["build", entry.clone(), "--frozen", "--release", "--slot", slot.clone(), "-o", binary.clone()]
     cmd.timeout_ns = 300_000_000_000
     let result = std.sys.Process.run_status(cmd)?
     std.r#test.assert_eq(result.stderr, result.status, .Code(0))

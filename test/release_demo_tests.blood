@@ -11,8 +11,9 @@ test "D06 release refuses the editor, loses readiness on storage loss and reopen
         let app = dir.join("coven")?
         let database = dir.join("demo_db")?
         let journal = dir.join("demo.hcx")?
-        tutorial_build("coven.main", app)?
-        tutorial_build("demo_db.main", database)?
+        // The tutorial can build the same entry points concurrently.
+        tutorial_build("coven.main", app, "coven-release-demo")?
+        tutorial_build("demo_db.main", database, "coven-release-demo")?
 
         // Reject the editor before any storage or server process is needed.
         let editor = std.sys.command(app)
