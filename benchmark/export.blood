@@ -6,50 +6,74 @@ priv struct ExportMember { id: i64, name: str, age: i64 }
 @derive(sql.Row)
 priv struct ExportEdge { low: i64, high: i64, requester: i64, accepted: i64 }
 
+// Hemocortex accounts for qualifying rows before LIMIT. Select disjoint
+// primary-key intervals inside one snapshot, even after the largest v3 offer.
+// Ten publications and ten invitations per block add at most 200 of each
+// to quick and 1,000,000 of each to scored.
 priv fn trial_rows() -> str needs { sql.Db } fails { sql.Error } {
+    let members = sql"SELECT COUNT(*) FROM members".scalar<i64>()?
+    let (seeded, additions) = match members {
+        100 => (800i64, 200i64),
+        10_000 => (230_000i64, 1_000_000i64),
+        _ => fail sql.Error.Usage,
+    }
     if sql"SELECT COUNT(*) FROM post_heads".scalar<i64>()? != 1 ||
        sql"SELECT COUNT(*) FROM demo_cycles WHERE slot=1".scalar<i64>()? != 1 ||
-       sql"SELECT COUNT(*) FROM members WHERE world<>1 OR id<=0".scalar<i64>()? != 0 ||
-       sql"SELECT COUNT(*) FROM friendships WHERE world<>1".scalar<i64>()? != 0 ||
-       sql"SELECT COUNT(*) FROM posts WHERE world<>1 OR id<=0".scalar<i64>()? != 0 ||
        sql"SELECT COUNT(*) FROM play_blocks".scalar<i64>()? != 0 ||
        sql"SELECT COUNT(*) FROM play_reports".scalar<i64>()? != 0 { fail .Usage }
+    let head = sql"SELECT last_id FROM post_heads WHERE world=1".scalar<i64>()?
+    // Reject anything outside the windows before filtering by world and key.
+    // A count over just the invalid rows keeps the successful path bounded.
+    if head < seeded || head > seeded+additions ||
+       sql"SELECT COUNT(*) FROM members WHERE world<>1 OR id<=0 OR id>$members".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM friendships WHERE world<>1 OR low<=0 OR low>=high OR high>$members".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM posts WHERE world<>1 OR id<=0 OR id>$head".scalar<i64>()? != 0 { fail .Usage }
     let out = std.bytes.Bytes.new()
     let after = 0i64
-    loop {
-        let chunk = sql"SELECT id,name,age FROM members WHERE id>$after ORDER BY id LIMIT 1024".query_as<ExportMember>()?
-        if chunk.is_empty() { break }
+    while after < members {
+        let end = std.num.min(members, after+1024)
+        let chunk = sql"SELECT id,name,age FROM members
+            WHERE world=1 AND id>$after AND id<=$end ORDER BY id".query_as<ExportMember>()?
         for member in chunk {
+            if member.id != after+1 { fail .Decode }
             after = member.id
             record(mut out, TrialRecord { entity: "member", id: member.id, actor: 0, target: 0,
                                          value: member.name.clone(), detail: "${member.age}" })
         }
+        if after != end { fail .Decode }
     }
-    let low = 0i64
-    let high = 0i64
-    loop {
+    // The scored trace visits at most 100 cyclic distances for invitations.
+    // Each member can be on either end once per distance plus at most six
+    // seed edges. 64 low IDs therefore fit within 16,384 four-column rows.
+    after = 0
+    let edges = 0i64
+    while after < members {
+        let end = std.num.min(members, after+64)
         let chunk = sql"SELECT low,high,requester,accepted FROM friendships
-            WHERE low>$low OR (low=$low AND high>$high) ORDER BY low,high LIMIT 1024".query_as<ExportEdge>()?
-        if chunk.is_empty() { break }
+            WHERE world=1 AND low>$after AND low<=$end ORDER BY low,high".query_as<ExportEdge>()?
+        edges += chunk.len().to_i64()
+        if edges > 2*members+additions { fail .Usage }
         for edge in chunk {
-            low = edge.low
-            high = edge.high
-            let target = if edge.requester == low { high } else { low }
+            if edge.requester != edge.low && edge.requester != edge.high { fail .Decode }
+            let target = if edge.requester == edge.low { edge.high } else { edge.low }
             let value = match edge.accepted { 1 => "accepted", 0 => "pending", _ => fail sql.Error.Decode }
             record(mut out, TrialRecord { entity: "friendship", id: 0, actor: edge.requester, target, value, detail: "" })
         }
+        after = end
     }
     after = 0
-    loop {
-        let chunk = sql"SELECT id,author,body FROM posts WHERE id>$after ORDER BY id LIMIT 1024".query_as<TrialNote>()?
-        if chunk.is_empty() { break }
+    while after < head {
+        let end = std.num.min(head, after+1024)
+        let chunk = sql"SELECT id,author,body FROM posts
+            WHERE world=1 AND id>$after AND id<=$end ORDER BY id".query_as<TrialNote>()?
         for post in chunk {
+            if post.id != after+1 || post.author <= 0 || post.author > members { fail .Decode }
             after = post.id
             record(mut out, TrialRecord { entity: "post", id: post.id, actor: post.author,
                                          target: 0, value: post.body.clone(), detail: "friends" })
         }
+        if after != end { fail .Decode }
     }
-    if sql"SELECT last_id FROM post_heads WHERE world=1".scalar<i64>()? != after { fail .Decode }
     out.into_str_lossy()
 }
 

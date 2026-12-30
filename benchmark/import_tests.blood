@@ -115,24 +115,103 @@ test "batched readers match the application joins for both edge directions, hidd
     }
 }
 
+// Exercise the same SQL importer as the real fixtures. Each chunk fits the
+// parameter limit of the embedded and standalone providers.
+priv fn export_fixture(members: u64, posts: u64) needs { sql.Db } fails { sql.Error } {
+    for (kind, count) in [("member", members), ("post", posts)] {
+        let pos = 0u64
+        while pos < count {
+            let rows = Vec.new<str>()
+            let end = std.num.min(count, pos+800)
+            for id in pos+1..end+1 {
+                if kind == "member" { rows.push("member,$id,0,0,1,Member$id,31") }
+                else { rows.push("post,$id,11,0,3,Post $id,friends") }
+            }
+            trial_insert(rows, kind)?
+            pos = end
+        }
+    }
+    trial_head(posts.to_i64())?
+    install_cycle(1, 9000)?
+}
+
 test "export preserves the requester, post text and member age, excludes sessions and refuses foreign worlds" {
     provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = apply_database(.Prepare, migrations())?
-        trial_insert(["member,11,0,0,1,Mira,31", "member,22,0,0,1,Sol,29"], "member")?
-        trial_insert(["friendship,1,22,11,2,pending,"], "friendship")?
-        trial_insert(["post,42,11,0,3,Moonrise,friends"], "post")?
-        trial_head(42)?
+        export_fixture(100, 800)?
+        trial_insert(["friendship,1,22,11,2,pending,", "friendship,2,64,99,2,accepted,",
+                      "friendship,3,100,65,2,pending,"], "friendship")?
         let _ = trial_sessions(22, 9000)?
-        install_cycle(1, 9000)?
         let rows = trial_snapshot(false)?.lines()
-        assert rows.len() == 4
-        let mira = std.json.decode<TrialRecord>(rows[0])?
-        assert mira.entity == "member" && mira.id == 11 && mira.value == "Mira" && mira.detail == "31"
-        let edge = std.json.decode<TrialRecord>(rows[2])?
+        assert rows.len() == 903
+        let member = std.json.decode<TrialRecord>(rows[10])?
+        assert member.entity == "member" && member.id == 11 && member.value == "Member11" && member.detail == "31"
+        let edge = std.json.decode<TrialRecord>(rows[100])?
         assert edge.entity == "friendship" && edge.id == 0 && edge.actor == 22 && edge.target == 11 && edge.value == "pending"
-        let post = std.json.decode<TrialRecord>(rows[3])?
-        assert post.id == 42 && post.actor == 11 && post.value == "Moonrise" && post.detail == "friends"
-        let _ = sql"INSERT INTO members(world,id,name,age,created_s) VALUES(2,1,'Other',29,1)".exec()?
+        assert std.json.decode<TrialRecord>(rows[101])?.actor == 64
+        assert std.json.decode<TrialRecord>(rows[102])?.target == 65
+        let post = std.json.decode<TrialRecord>(rows[103+41])?
+        assert post.id == 42 && post.actor == 11 && post.value == "Post 42" && post.detail == "friends"
+        // Keep the count and ID domain intact, so world filtering alone
+        // would otherwise hide this member.
+        let _ = sql"UPDATE members SET world=2 WHERE id=95".exec()?
         assert (try trial_snapshot(false)) is .Err(.Usage)
+    }
+}
+
+test "export fails closed on missing interior IDs, incorrect heads and keys beyond a supported trial" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = apply_database(.Prepare, migrations())?
+        export_fixture(100, 800)?
+        let _ = sql"DELETE FROM posts WHERE id=37".exec()?
+        assert (try trial_snapshot(false)) is .Err(_)
+        trial_insert(["post,37,11,0,3,Post 37,friends"], "post")?
+        let _ = sql"UPDATE post_heads SET last_id=801".exec()?
+        assert (try trial_snapshot(false)) is .Err(_)
+        let extra = Vec.new<str>()
+        for id in 801u64..=1000 { extra.push("post,$id,11,0,3,Post $id,friends") }
+        trial_insert(extra, "post")?
+        let _ = sql"UPDATE post_heads SET last_id=1000".exec()?
+        assert trial_snapshot(false)?.lines().len() == 1100
+        trial_insert(["post,1001,11,0,3,Out of range,friends"], "post")?
+        assert (try trial_snapshot(false)) is .Err(_)
+        let _ = sql"UPDATE post_heads SET last_id=1001".exec()?
+        assert (try trial_snapshot(false)) is .Err(_)
+        let _ = sql"DELETE FROM posts WHERE id=1001".exec()?
+        let _ = sql"UPDATE post_heads SET last_id=1000".exec()?
+        let _ = sql"UPDATE members SET id=101 WHERE id=100".exec()?
+        assert (try trial_snapshot(false)) is .Err(_)
+    }
+}
+
+@timeout(ms: 180_000)
+test "Hemocortex exports scored posts and over 100000 friendships after reopening" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("export.hcx")?
+        provide { vamp_hemocortex.Open(path) } {
+            let _ = apply_database(.Prepare, migrations())?
+            export_fixture(10_000, 230_001)?
+            for batch in 0u64..126 {
+                let rows = Vec.new<str>()
+                for k in 0u64..800 {
+                    let i = batch*800+k
+                    let low = i%9000+1
+                    rows.push("friendship,${i+1},$low,${low+1+i/9000},2,pending,")
+                }
+                trial_insert(rows, "friendship")?
+            }
+        }
+        provide { vamp_hemocortex.Open(path) } {
+            let lines = trial_snapshot(false)?.lines()
+            assert lines.len() == 340_801
+            assert std.json.decode<TrialRecord>(lines[9_999])?.id == 10_000
+            assert std.json.decode<TrialRecord>(lines[110_799])?.actor == 9_000
+            for id in [1u64, 1024, 1025, 230_000, 230_001] {
+                let row = std.json.decode<TrialRecord>(lines[110_799+id])?
+                assert row.entity == "post" && row.id == id.to_i64() && row.value == "Post $id"
+            }
+        }
     }
 }
