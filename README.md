@@ -1,38 +1,83 @@
 # Coven
 
-The optional [MongoDB 8.0 HTTP build](mongodb/README.md) runs the private circle with a native driver. See [provider coverage](docs/compatibility.md) and the [shared playground guide](PLAYGROUND.md) for features and limits.
-
-A small vampire social network built with [Vampiric Web](https://github.com/VampiricHQ/web) and Blood 0.0.24. Switch between three fictional friends, write a note, then see who can read it as friendships change. The feed, count and individual pages use the same database rule.
-
-SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The native app also supports [Hemocortex](https://github.com/VampiricHQ/hemocortex) in embedded and standalone modes through the same Blood `sql.Db` queries. Both modes are experimental.
-
-[MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
-It also supports the existing database modes. The standard app keeps SQLite as its default.
+Coven is a vampire social network you run on your own computer. Built with
+[Vampiric Web](https://github.com/VampiricHQ/web) and Blood, it lets you
+switch between three fictional friends and see how a friendship changes
+the feed, note count and direct links.
 
 ## Run locally
 
-Use Blood 0.0.24 and the `vamp` CLI. This checkout includes Vampiric’s generated framework packages and a dependency lock. No sibling repositories are needed.
+Install Git and the [Blood](https://blood-lang.org/) **0.0.24** native
+toolchain. Start in an empty directory. These commands use Blood directly
+and run [Hemocortex](https://github.com/VampiricHQ/hemocortex) inside Coven.
+Both HTTP workers share the database in `tmp/embedded.hcx`.
+
+```sh
+git clone https://github.com/VampiricHQ/coven.git
+cd coven
+blood pkg fetch
+mkdir -p tmp/bin
+blood build coven.main --frozen --release -o tmp/bin/coven
+tmp/bin/coven db prepare --database tmp/embedded.hcx
+tmp/bin/coven server --database tmp/embedded.hcx --workers 2 --port 13102
+```
+
+Open [http://127.0.0.1:13102/](http://127.0.0.1:13102/) in a fresh browser
+profile. Keep that exact address throughout the exercise. Coven checks the
+host, origin and form token on writes.
+
+1. As **Mira**, find “Meet at moonrise”. Switch to **Sol**. The feed now
+   shows **0 notes** and [note 42](http://127.0.0.1:13102/posts/42) returns 404.
+2. Return to the feed and choose **Accept** next to Mira. Open **Note #42**.
+   Sol can now read it.
+3. Stop Coven with Ctrl+C and wait for it to exit. In the same checkout,
+   restart just the server with the existing database.
+
+```sh
+tmp/bin/coven server --database tmp/embedded.hcx --workers 2 --port 13102
+```
+
+Reload the feed in the same browser profile. Sol should still see the note.
+Keep the cookie, `tmp/embedded.hcx` and its `tmp/embedded.hcx.head` directory.
+Finish before the hourly private circle reset. The session expires after
+two hours.
+
+For a local Linux service, follow the [optional systemd guide](ops/systemd/README.md).
+See [local operations and recovery](ops/demo.md) for health checks and a
+standalone restart exercise.
+
+## Other database options
+
+SQLite remains the default. To try it after the build above, stop Coven
+and prepare a separate SQLite file.
+
+```sh
+tmp/bin/coven db prepare --database tmp/demo.sqlite3
+tmp/bin/coven server --database tmp/demo.sqlite3 --port 3000 --workers 2
+```
+
+Open [http://127.0.0.1:3000/](http://127.0.0.1:3000/) in a fresh browser
+profile. If you have the optional `vamp` CLI, you can also use the default
+SQLite configuration directly from the checkout.
 
 ```sh
 vamp db prepare
 vamp server --port 3000 --workers 2
 ```
 
-Open [Coven on loopback](http://127.0.0.1:3000/). Use the exact host and port shown by the server. A fresh browser session creates its own demo data. The local server checks the Host, Origin and form token on writes.
-
-With just the pinned Blood toolchain, you can also run the native app directly.
-
-```sh
-mkdir -p tmp/bin
-blood build coven.main -o tmp/bin/coven
-tmp/bin/coven db prepare --database tmp/demo.sqlite3
-tmp/bin/coven server --database tmp/demo.sqlite3 --port 3000 --workers 2
-```
+The native app also supports [PostgreSQL 18](POSTGRES.md). Embedded and
+standalone Hemocortex are experimental and use the same Blood `sql.Db`
+queries. The optional [MySQL 8.4 executable](MYSQL.md) also supports the
+existing SQL modes. The [MongoDB 8.0 HTTP build](mongodb/README.md) runs
+the private circle with a native driver. See [provider coverage](docs/compatibility.md)
+and the [shared playground guide](PLAYGROUND.md) for features and limits.
 
 ## Try Hemocortex
 
-Accept Mira’s invitation as Sol and check that the friendship survives a restart.
-Start in an empty directory with Git and the Blood 0.0.24 native toolchain.
+This separate tutorial uses port 3000 to compare embedded and standalone
+Hemocortex. Accept Mira’s invitation as Sol and check that the friendship
+survives a restart in each mode. Start in an empty directory with Git and
+the Blood 0.0.24 native toolchain.
 The [lockfile](package.lock) pins the adapter and database for both builds.
 See the [Hemocortex guide](docs/hemocortex-0.0.1.md) for release history.
 
@@ -107,7 +152,7 @@ every 30 minutes and keeps separate friendships.
 ## Try the visibility rule
 
 1. Start as Mira. Her note “Meet at moonrise” is visible to Ren, who is already a friend.
-2. Switch to Sol. The request from Mira is pending, so Sol’s feed is empty and [note 42](http://127.0.0.1:3000/posts/42) returns 404.
+2. Switch to Sol. The request from Mira is pending, so Sol’s feed is empty and `/posts/42` returns 404.
 3. Accept the invitation. The note appears in Sol’s feed and opens directly.
 4. Switch back to Mira and remove Sol. Sol loses access to the note, while Ren keeps it.
 5. Publish your own note. Use **Reset private circle** to restore the original three people and post.
@@ -228,4 +273,5 @@ blood test -k standalone
 
 This is a local development example. Use fictional data. A [private circle resets](PLAYGROUND.md#reset-schedule) after one hour. Its session expires after two hours. Shared activity has a separate 30-minute schedule. At most 50 sessions can be active. A restart preserves unexpired sessions in the database.
 
-Shared mode uses manual refresh. The local review queue uses one operator key. Keep it on loopback. Automatic live updates, public hosting and additional database providers require separate verification.
+Keep the app and any separate database server on loopback. The optional
+shared playground uses one operator key for the local review queue.

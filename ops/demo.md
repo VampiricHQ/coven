@@ -1,10 +1,24 @@
-# Coven staging and recovery
+# Coven local operations and recovery
 
-Use fictional visitors on trusted loopback. The native app and database speak
-plain HTTP and the local Hemocortex protocol respectively. The database has
-no authentication. Keep both listeners private. This rehearsal covers local
-processes only. Leave public links closed until the HTTPS proxy, cookie and
-origin handling, isolated operator access and recovery checks pass.
+Run Coven on your own computer with fictional visitors. Follow
+[Run locally](../README.md#run-locally) for the current embedded Hemocortex
+build on [http://127.0.0.1:13102/](http://127.0.0.1:13102/). Linux users
+can also run the [optional local systemd service](systemd/README.md).
+Keep both the app and any standalone database on trusted loopback.
+Coven uses plain HTTP and the standalone database has no authentication.
+
+With the README server running, check it from a second terminal.
+
+```sh
+curl -fsS -o /dev/null -w '/up %{http_code}\n' http://127.0.0.1:13102/up
+curl -fsS -o /dev/null -w '/ready %{http_code}\n' http://127.0.0.1:13102/ready
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:13102/
+```
+
+Expect HTTP 200 from each request. The home page creates a private circle
+for a new visitor. Use the same browser profile to check Sol’s friendship
+after restarting. The rest of this guide rehearses recovery with two
+pinned local release bundles and a separate Hemocortex server.
 
 ## Tested Linux x64 versions
 
@@ -49,7 +63,7 @@ restart, point `demo_db` at the original file. Only one process may own it.
 
 When the database announces `READY 127.0.0.1:22122`, open a second terminal
 at the checkout root. Use the actual bundle directory from the build.
-Run one migrator with traffic stopped. On fresh storage, expect four
+Run one migrator with Coven stopped. On fresh storage, expect four
 applied migrations. Verify that all four rows in the status report say
 `applied`. Use only the status and server commands on an ordinary restart.
 
@@ -62,7 +76,7 @@ bin/coven server --database "$target" --workers 2 --port 0
 ```
 
 Run from the bundle directory so the app finds its fingerprinted assets.
-For embedded staging, stop the standalone database first and use an
+For an embedded rehearsal, stop the standalone database first and use an
 independent new absolute `.hcx` path instead of the URL. Prepare that
 database once as well. Leave the journal outside the bundle in both cases.
 
@@ -71,8 +85,8 @@ database once as well. Leave the journal outside the bundle in both cases.
 Read the assigned HTTP port from the startup JSON. The tested settings
 are two workers, four in-flight requests, a 5,000 ms drain and SSE off.
 These are configuration limits. The live view uses browser refresh.
-Check the loopback listener first, then repeat the browser checks through
-the intended proxy before directing visitors to it.
+Use the printed loopback address for the checks below. The bundle command
+chooses an available port, which can differ from the README’s port 13102.
 
 | Probe | Expected result |
 | --- | --- |
@@ -121,8 +135,8 @@ contents. `/up` stayed at 200. The process drained on SIGTERM. A separate
 rehearsal with the D05 and D04 packages reopened the same journal and
 confirmed that Sol retained access to the note with the original cookie.
 
-1. On failed readiness, isolation failure or a failed upgrade, withdraw the
-   link, stop routing traffic and pause sharing if storage is available.
+1. On failed readiness, isolation failure or a failed upgrade, stop using
+   the app and pause sharing if storage is available.
    Send SIGTERM to Coven and wait for a clean exit before stopping the
    database. Preserve the data and diagnostics.
 2. Compare both manifests, [dependency pins](../package.lock), schema and
@@ -136,4 +150,5 @@ confirmed that Sol retained access to the note with the original cookie.
    before changing the database target. Never migrate the only copy.
 4. Recheck readiness, the editor refusal, the saved friendship and an
    independent visitor. Repeat the private, shared, reconnect and reset
-   checks before restoring traffic. Keep the link closed if any check fails.
+   checks before resuming the local exercise. If a check fails, stop Coven
+   and keep the original data for diagnosis.

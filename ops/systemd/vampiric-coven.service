@@ -1,0 +1,16 @@
+[Unit]
+Description=Coven local Vampiric demo with embedded Hemocortex
+Documentation=https://github.com/VampiricHQ/coven#run-locally
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/vampiric-demos/coven
+StateDirectory=vampiric-coven
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+UnsetEnvironment=COVEN_SHARED COVEN_MODERATOR
+ExecStartPre=%h/.local/share/vampiric-demos/coven/bin/coven db prepare --database %S/vampiric-coven/demo.hcx
+ExecStart=%h/.local/share/vampiric-demos/coven/bin/coven server --database %S/vampiric-coven/demo.hcx --port 13102 --workers 2
+TimeoutStopSec=30s
+StandardOutput=null
