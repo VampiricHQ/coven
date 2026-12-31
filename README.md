@@ -269,6 +269,24 @@ blood test -k standalone
 | HTML and CSS | [Pages](app/pages/posts.blood) and [stylesheet](public/assets/vamp.css) |
 | Schema and deterministic example data | [Migrations](database/changes/) and [fixtures](database/starting_data.blood) |
 
+## Package the stylesheet
+
+With Vamp CLI and Web 0.0.18, run `vamp build --release` from this
+checkout. The [encoding settings](app/assets/encodings.json) request a
+gzip copy of the [stylesheet](public/assets/vamp.css) when it saves space.
+Serve the binary from its release directory so it finds the manifest.
+Normal and live pages share one fingerprinted CSS URL. The server picks
+the representation from `Accept-Encoding`. Personal pages keep their
+existing cache policy. A direct Blood build without an asset manifest
+still uses `/assets/vamp.css`.
+
+In a local release with two server workers, the stylesheet body was
+7,659 bytes with identity encoding and 2,751 bytes with gzip. Both
+decoded to the checked-in CSS. These sizes exclude HTTP headers.
+
+Run `vamp test test/asset_encoding_tests.blood` to check both representations,
+cache validation and stylesheet links.
+
 ## Demo boundaries
 
 This is a local development example. Use fictional data. A [private circle resets](PLAYGROUND.md#reset-schedule) after one hour. Its session expires after two hours. Shared activity has a separate 30-minute schedule. At most 50 sessions can be active. A restart preserves unexpired sessions in the database.
