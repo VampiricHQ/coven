@@ -5,11 +5,13 @@ priv struct Endpoint {
     pattern: str
     name: str
     handler: str
+    output: str = "html"
     editor: bool = false
 }
 
 priv fn reader_endpoint(row: vamp_web.NamedRoute) -> Endpoint {
-    Endpoint { method: .Get, pattern: row.info.pattern.clone(), name: row.info.name.clone(), handler: row.info.handler.clone() }
+    Endpoint { method: .Get, pattern: row.info.pattern.clone(), name: row.info.name.clone(),
+        handler: row.info.handler.clone(), output: row.info.output.clone() }
 }
 
 priv struct ResourceRoutes {
@@ -17,12 +19,25 @@ priv struct ResourceRoutes {
     origin: str = "config/routes.blood"
     resource: vamp_web.ResourceInfo
     endpoints: Vec<Endpoint>
-    api: Option<std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi>> = .None
+    contract: Option<std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi>> = .None
 }
 
 priv struct Route {
     method: http.Method
     info: vamp_web.RouteInfo
+}
+
+/// Multiple outputs of the same controller share one resource in context and stats.
+priv fn register_controller(mut resources: Vec<vamp_web.ResourceInfo>, item: vamp_web.ResourceInfo) {
+    for i in 0..resources.len() {
+        let prior = resources[i]
+        if prior.name == item.name && prior.controller == item.controller && prior.model == item.model &&
+            prior.reader == item.reader && prior.view.is_empty() != item.view.is_empty() {
+            if prior.view.is_empty() { resources[i] = item.clone() }
+            return
+        }
+    }
+    resources.push(item.clone())
 }
 
 priv struct RouteTable {
@@ -39,7 +54,7 @@ priv struct ReaderStream {
 
 priv service Handlers {
     fn ready(config: AppConfig) -> bool
-    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig, output: str) -> http.Response
 }
 
 priv fn app_routes(editor: bool, realtime: bool = false) -> RouteTable {
@@ -81,13 +96,14 @@ priv fn app_routes(editor: bool, realtime: bool = false) -> RouteTable {
     }
     for resource in registered_resources() {
         if resource.invalid_mount { table.invalid_mount = true }
-        table.resources.push(resource.resource.clone())
+        register_controller(mut table.resources, resource.resource)
         for endpoint in resource.endpoints {
             if endpoint.editor && !editor { continue }
             table.routes.push(Route {
                 method: endpoint.method, info: vamp_web.RouteInfo {
                     method: endpoint.method.name(), pattern: endpoint.pattern.clone(),
-                    name: endpoint.name.clone(), handler: endpoint.handler.clone(),
+                    name: endpoint.name.clone(), handler: endpoint.handler.clone(), output: endpoint.output.clone(),
+                    request_test: if endpoint.output == "json" { resource.resource.request_test.clone() } else { "" },
                     editor: endpoint.editor, resource: resource.resource.name.clone(), origin: resource.origin.clone(),
                 },
             })
@@ -115,7 +131,7 @@ priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable, worke
         let id = (i + 1).to_u32()
         let policy = http.RoutePolicy {}
         if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
-        if row.info.pattern.contains("/api/v1/") { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
+        if row.info.output == "json" { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
         if row.info.handler == "Streams.handle" {
             policy.route_kind = .Sse
             policy.body_plan = .Discard
@@ -161,11 +177,11 @@ priv fn app_response(req: http.Request, config: AppConfig, table: RouteTable) ->
     if info.editor {
         let .Some(local) = config.editor else { return http.Response.status(404) }
         if !editor_allowed(req, local) { return http.Response.status(403) }
-        return Handlers.dispatch(req, info.resource, info.name, config)
+        return Handlers.dispatch(req, info.resource, info.name, config, info.output)
             .with_header("Cache-Control", "no-store")
             .with_header("X-Frame-Options", "DENY")
     }
-    Handlers.dispatch(req, info.resource, info.name, config)
+    Handlers.dispatch(req, info.resource, info.name, config, info.output)
 }
 
 priv fn handle_request(req: http.Request, config: AppConfig, table: RouteTable) -> http.Response

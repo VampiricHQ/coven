@@ -22,14 +22,14 @@ priv fn stage(dir: str, lock: bool) needs { std.sys.Fs } fails { std.sys.IoError
     sources("mongodb/http", dir)?
     copy_source("mongodb/http/workspace.blood", "$dir/workspace.blood")?
     if !lock { copy_source("mongodb/http/package.lock", "$dir/package.lock")? }
-    sources("vendor/vamp_web", "$dir/vendor/vamp_web")?
-    sources("vendor/vamp_server", "$dir/vendor/vamp_server")?
+    sources("framework/vamp_web", "$dir/framework/vamp_web")?
+    sources("framework/vamp_server", "$dir/framework/vamp_server")?
     sources("mongodb/vendor/vamp_mongodb", "$dir/vendor/vamp_mongodb")?
     copy_source("mongodb/package.blood", "$dir/model/package.blood")?
-    sources("mongodb/app/models", "$dir/model/app/models")?
-    sources("mongodb/db", "$dir/model/db")?
-    for name in ["app/views/posts.blood", "app/models/circle.blood", "config/app.blood",
-                 "app/controllers/post_inputs.blood", "config/dispatch.blood", "config/environments/runtime.blood", "test/browser_tests.blood"] {
+    sources("mongodb/app/data", "$dir/model/app/data")?
+    sources("mongodb/database", "$dir/model/database")?
+    for name in ["app/pages/posts.blood", "app/data/circle.blood", "config/app.blood",
+                 "app/actions/post_inputs.blood", "config/dispatch.blood", "config/environments/runtime.blood", "test/browser_tests.blood"] {
         copy_source(name, "$dir/$name")?
     }
 }

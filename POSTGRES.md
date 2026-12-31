@@ -2,7 +2,7 @@
 
 Build the native app with `blood build coven.main -o tmp/coven`. Use an existing
 disposable database and a private JSON file under `tmp/`. Supply these keys
-using the [Vampiric validator](vendor/vamp_web/database.blood).
+using the [Vampiric validator](framework/vamp_web/database.blood).
 
 | Key | Value |
 | --- | --- |

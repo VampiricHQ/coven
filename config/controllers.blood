@@ -1,0 +1,26 @@
+namespace coven
+
+priv fn app_api() -> vamp_web.ApiSchema fails { vamp_web.UnsupportedApi } {
+    let result = vamp_web.ApiSchema {}
+    for resource in registered_resources() {
+        for route in resource.endpoints {
+            if route.output != "json" { continue }
+            let contract = resource.contract ?? fail vamp_web.UnsupportedApi {}
+            let .Ok(schema) = contract else { fail vamp_web.UnsupportedApi {} }
+            let count = result.endpoints.len()
+            for endpoint in schema.endpoints {
+                if endpoint.method == route.method.name() && endpoint.path == route.pattern {
+                    result.endpoints.push(endpoint.clone())
+                }
+            }
+            if result.endpoints.len() != count + 1 { fail vamp_web.UnsupportedApi {} }
+        }
+    }
+    result
+}
+
+priv fn dispatch_api() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let contract = app_api() ?? return report(1, "Unsupported API shape")?
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(contract)}\n")?
+    0
+}

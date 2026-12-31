@@ -42,13 +42,13 @@ priv fn dispatch_posts(${end.after}"
             code = swap_once(code, "provide { vamp_mongodb.Checkout(true) } {", "provide { vamp_mongodb.Checkout(true), TrialCalls(calls, elapsed) } {")?
             code = swap_once(code, "dispatch_posts(req, action, config) ?? http.Response.status(503)", "trial_timed(req, action, config)")?
         },
-        "mongodb/app/models/visits.blood" => {
+        "mongodb/app/data/visits.blood" => {
             code = swap_once(code, "Session.index(\"visitors\", \"world\", [.{field: \"world\"}], true)",
                 "Session.index(\"visitors\", \"world\", [.{field: \"world\"}], false)")?
             code = swap_once(code, "key: \"action-$${visit.revision}\"",
                 "key: \"action-$${visit.member}-$${visit.generation}-$${visit.revision}\"")?
         },
-        "mongodb/app/models/mongo_store.blood" => {
+        "mongodb/app/data/mongo_store.blood" => {
             code = swap_once(code, "priv struct Member { world: i64, id: i64, name: str }",
                 "priv struct Member { world: i64, id: i64, name: str, age: i64 = 0 }")?
             code = swap_once(code, "priv fn page(viewer: Viewer, id: Option<i64>)",
@@ -69,24 +69,24 @@ priv fn dispatch_posts(${end.after}"
             code = swap_once(code, "std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net", "std.sys.Clock, std.sys.Fs, std.sys.Net")?
         },
         "config/workers.blood" => code = swap_once(code, "app_action(req, config, table)", "bench_timed(req, config, table)")?,
-        "db/migrate/001_members.blood" => code = swap_once(code, "name TEXT NOT NULL,",
+        "database/changes/001_members.blood" => code = swap_once(code, "name TEXT NOT NULL,",
             "name TEXT NOT NULL, age INTEGER NOT NULL, created_s BIGINT NOT NULL,")?,
-        "db/migrate/002_network.blood" => {
+        "database/changes/002_network.blood" => {
             code = swap_once(code, "PRIMARY KEY(world, low, high)", "fixture_id BIGINT, created_s BIGINT, PRIMARY KEY(world, low, high)")?
             code = swap_once(code, "body TEXT NOT NULL CHECK", "created_s BIGINT, body TEXT NOT NULL CHECK")?
             code = swap_once(code, "CREATE TABLE posts (", "CREATE TABLE post_heads (world BIGINT PRIMARY KEY, last_id BIGINT NOT NULL);
              CREATE TABLE posts (")?
         },
-        "db/migrations.blood" => code = swap_once(code, "if action == .Seed || action == .Prepare {", "if action == .Seed {")?,
+        "database/migrations.blood" => code = swap_once(code, "if action == .Seed || action == .Prepare {", "if action == .Seed {")?,
         "clients/mysql/main.blood" => {
             code = swap_once(code, "let path = target(args) ?? return coven.run(args)?", "let path = target(args) ?? return 2")?
             code = swap_once(code, "coven.mysql_run(args)?", "coven.trial_mysql(args)?")?
         },
-        "db/mysql_ledger.blood" => {
+        "database/mysql_ledger.blood" => {
             code = swap_once(code, "mysql_steps().len() && mysql_cast_ready()?", "mysql_steps().len()")?
             code = swap_once(code, "mysql_seed()?\n    steps.len() - done", "steps.len() - done")?
         },
-        "db/mysql_migrations.blood" => {
+        "database/mysql_migrations.blood" => {
             code = swap_once(code, "`name` varchar(64)", "`age` bigint NOT NULL,
   `created_s` bigint NOT NULL,
   `name` varchar(64)")?
@@ -104,22 +104,22 @@ priv fn dispatch_posts(${end.after}"
     ]
 }")?
         },
-        "app/models/circle.blood" => code = swap_once(code, "world: visit.id, member: visit.member", "world: 1, member: visit.member")?,
-        "app/views/posts.blood" => {
+        "app/data/circle.blood" => code = swap_once(code, "world: visit.id, member: visit.member", "world: 1, member: visit.member")?,
+        "app/pages/posts.blood" => {
             code = swap_once(code, "Guest $${id - 1000}", "Member$$id")?
             code = swap_once(code, "Private sandbox", "Fixture trial")?
             code = swap_once(code, "                    $${switcher(visit)}", "")?
             code = swap_once(code, "$${cycle_caption(cycle)}$${session_info(visit, shared)}", "")?
             code = swap_once(code, "Friends in your private circle", "Accepted friends")?
         },
-        "app/models/post.blood" => code = swap_once(code,
+        "app/data/post.blood" => code = swap_once(code,
             "sql\"SELECT COALESCE(MAX(id),41) FROM posts WHERE world=$$world\".scalar<i64>()?", "trial_last(world)?")?,
-        "app/controllers/post_inputs.blood" => {
+        "app/actions/post_inputs.blood" => {
             for (pattern, endpoint, handler) in [("/session","session_change","session_change"), ("/moderator","moderator","moderate"), ("/reports/{id}","report_post","report_post")] {
                 code = swap_once(code, ".{ method: .Post, pattern: \"$pattern\", name: \"$endpoint\", handler: \"$handler\" },", "")?
             }
         },
-        "app/controllers/posts.blood" => {
+        "app/actions/posts.blood" => {
             // Only the app serves live views. The trial must use its fixture
             // projections and expose identical links to the MongoDB trial.
             code = swap_once(code, "cycle, post_path(id)", "cycle")?
@@ -155,8 +155,8 @@ priv fn stage(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for name in ["main.blood", "workspace.blood", "package.blood", "package.lock", "test/browser_tests.blood"] {
         source(name, "$dir/$name")?
     }
-    for folder in ["benchmark", "shared", "lib/standalone", "clients/mysql", "vendor/vamp_web", "vendor/vamp_server",
-                   "config", "config/environments", "db", "db/migrate", "app/models", "app/jobs", "app/controllers", "app/views"] {
+    for folder in ["benchmark", "shared", "lib/standalone", "clients/mysql", "framework/vamp_web", "framework/vamp_server",
+                   "config", "config/environments", "database", "database/changes", "app/data", "app/jobs", "app/actions", "app/pages"] {
         for item in std.sys.Fs.list(folder)? {
             let name = item.name
             if item.kind != .File || !name.ends_with(".blood") || name == "workspace.blood" { continue }
@@ -170,8 +170,8 @@ priv fn stage_mongo(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for name in ["main.blood", "package.blood", "package.lock", "workspace.blood", "controllers.blood", "version.blood"] {
         source("mongodb/http/$name", "$dir/$name")?
     }
-    for name in ["app/views/posts.blood", "app/models/circle.blood", "config/app.blood",
-                 "app/controllers/post_inputs.blood", "config/dispatch.blood", "config/environments/runtime.blood",
+    for name in ["app/pages/posts.blood", "app/data/circle.blood", "config/app.blood",
+                 "app/actions/post_inputs.blood", "config/dispatch.blood", "config/environments/runtime.blood",
                  "test/browser_tests.blood", "benchmark/common.blood"] {
         source(name, "$dir/$name")?
     }
@@ -180,9 +180,9 @@ priv fn stage_mongo(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for name in ["commands.blood", "timing.blood", "trial_tests.blood"] {
         source("benchmark/mongo/$name", "$dir/$name")?
     }
-    for (folder, dest) in [("vendor/vamp_web", "vendor/vamp_web"), ("vendor/vamp_server", "vendor/vamp_server"),
-        ("mongodb/vendor/vamp_mongodb", "vendor/vamp_mongodb"), ("mongodb/app/models", "model/app/models"),
-        ("mongodb/db", "model/db")] {
+    for (folder, dest) in [("framework/vamp_web", "framework/vamp_web"), ("framework/vamp_server", "framework/vamp_server"),
+        ("mongodb/vendor/vamp_mongodb", "vendor/vamp_mongodb"), ("mongodb/app/data", "model/app/data"),
+        ("mongodb/database", "model/database")] {
         for item in std.sys.Fs.list(folder)? {
             if item.kind == .File && item.name.ends_with(".blood") && item.name != "workspace.blood" {
                 source("$folder/${item.name}", "$dir/$dest/${item.name}")?
@@ -236,7 +236,7 @@ test "only the staged MySQL binary can open an explicit benchmark socket" {
 
 test "MongoDB benchmark build is separate from the private demo" {
     let model = "vamp_mongodb.Session.index(\"visitors\", \"world\", [.{field: \"world\"}], true)?\nkey: \"action-$${visit.revision}\""
-    let patched = overlay("mongodb/app/models/visits.blood", model)?
+    let patched = overlay("mongodb/app/data/visits.blood", model)?
     assert patched.contains("[.{field: \"world\"}], false)")
     assert patched.contains("action-$${visit.member}-$${visit.generation}-$${visit.revision}")
 }

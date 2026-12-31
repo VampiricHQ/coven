@@ -3,9 +3,9 @@ namespace coven
 priv fn post_routes() -> ResourceRoutes {
     ResourceRoutes {
         resource: .{
-            name: "Post", model: "app/models/post.blood", reader: "visible_posts",
-            controller: "app/controllers/posts.blood", view: "app/views/posts.blood",
-            migrations: ["db/migrate/001_members.blood", "db/migrate/002_network.blood", "db/migrate/003_playground.blood", "db/migrate/004_cycles.blood"],
+            name: "Post", model: "app/data/post.blood", reader: "visible_posts",
+            controller: "app/actions/posts.blood", view: "app/pages/posts.blood",
+            migrations: ["database/changes/001_members.blood", "database/changes/002_network.blood", "database/changes/003_playground.blood", "database/changes/004_cycles.blood"],
             request_test: "test/posts_tests.blood",
         },
         endpoints: [

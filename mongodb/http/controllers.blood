@@ -112,8 +112,8 @@ priv fn dispatch_posts(req: http.Request, action: str, config: AppConfig) -> htt
 
 priv layer Handlers.Mongo: Handlers needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock, vamp_web.AssetUrls } {
     fn ready(_config: AppConfig) -> bool { database_ready() ?? false }
-    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
-        if resource != "Post" { return http.Response.status(404) }
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig, output: str) -> http.Response {
+        if output != "html" || resource != "Post" { return http.Response.status(404) }
         let response = dispatch_posts(req, action, config) ?? http.Response.status(503)
         response.with_header("Cache-Control", "private, no-store").with_header("X-Frame-Options", "DENY")
     }

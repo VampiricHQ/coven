@@ -141,10 +141,10 @@ and live view.
 blood test --frozen --engine native test/tutorial_tests.blood
 ```
 
-Follow the request from the [controller](app/controllers/posts.blood)
-through the [friendship model](app/models/friendship.blood) and
-[network migration](db/migrate/002_network.blood). The
-[post reader](app/models/post.blood) decides who sees a note. Each private
+Follow the request from the [action](app/actions/posts.blood)
+through the [friendship model](app/data/friendship.blood) and
+[network migration](database/changes/002_network.blood). The
+[post reader](app/data/post.blood) decides who sees a note. Each private
 session expires after two hours. **Reset private circle** restores the
 fixture immediately. The optional [shared playground](PLAYGROUND.md) resets
 every 30 minutes and keeps separate friendships.
@@ -215,7 +215,7 @@ still see the note. Sol’s feed is empty and the direct link returns 404.
 blood test --engine native --slot hc-a01 test/a01_tests.blood
 ```
 
-Each run prepares a new temporary SQLite file twice. The [Blood client](test/fixtures/requests_tests.blood)
+Each run prepares a new temporary SQLite file twice. The [Blood client](test/sample_data/requests_tests.blood)
 uses the in-process HTTP handler, reads the rendered forms, follows redirects
 and keeps two independent cookies. It reopens the file, compares the pages
 with SQL reads and submits reset only in that temporary database. The test
@@ -262,12 +262,12 @@ blood test -k standalone
 
 | Concern | File |
 | --- | --- |
-| Feed, count and post visibility | [Post model](app/models/post.blood) |
-| Invitations and friendship transitions | [Friendship model](app/models/friendship.blood) |
-| Sessions, character changes and cleanup | [Sandbox model](app/models/sandbox.blood) |
-| Forms, redirects and direct reads | [Controller](app/controllers/posts.blood) |
-| HTML and CSS | [Views](app/views/posts.blood) and [stylesheet](public/assets/vamp.css) |
-| Schema and deterministic example data | [Migrations](db/migrate/) and [fixtures](db/seeds.blood) |
+| Feed, count and post visibility | [Post model](app/data/post.blood) |
+| Invitations and friendship transitions | [Friendship model](app/data/friendship.blood) |
+| Sessions, character changes and cleanup | [Sandbox model](app/data/sandbox.blood) |
+| Forms, redirects and direct reads | [Actions](app/actions/posts.blood) |
+| HTML and CSS | [Pages](app/pages/posts.blood) and [stylesheet](public/assets/vamp.css) |
+| Schema and deterministic example data | [Migrations](database/changes/) and [fixtures](database/starting_data.blood) |
 
 ## Demo boundaries
 

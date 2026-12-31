@@ -30,7 +30,7 @@ pinned local release bundles and a separate Hemocortex server.
 | Live reader | [vamp_live 0.0.1](https://github.com/VampiricHQ/web/tree/025a6d850575a88abae239790e97b05513556815/framework/live) |
 | Adapter | [vamp_hemocortex 0.0.1](https://github.com/VampiricHQ/vamp_hemocortex/tree/140121bbd1ef667fa0e21f6da6fe627b0b3d103d) |
 | Engine and server | [Hemocortex 0.0.1](https://github.com/VampiricHQ/hemocortex/tree/e68344cb275d5faeff741c2b19ef74a5cbe32e75) |
-| Storage | [Schema 4](../db/migrate/004_cycles.blood), migrations 001–004 |
+| Storage | [Schema 4](../database/changes/004_cycles.blood), migrations 001–004 |
 
 D04 and D05 differ only in tests and documentation. Both builds produced
 identical `release.json` files and an executable with SHA-256
